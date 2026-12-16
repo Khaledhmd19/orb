@@ -9,3 +9,6 @@ release/
 *.pdb
 *.log
 HANDOFF.md
+.env
+.env.*
+!.env.example

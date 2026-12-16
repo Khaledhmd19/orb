@@ -85,6 +85,7 @@ internal sealed class Notice
     public byte[]? Icon { get; set; }
     public string AppId { get; set; } = "";
     public string? Url { get; set; }
+    public string? SettingsPage { get; set; }
     public OrbColor? Color { get; set; }
     public int DurationMs { get; set; } = 4500;
     public bool IsPreview { get; set; }

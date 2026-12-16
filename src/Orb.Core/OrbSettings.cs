@@ -96,6 +96,18 @@ public enum GlassQuality
     Solid,
 }
 
+public enum UpdateMode
+{
+    Automatic,
+    Notify,
+    Manual,
+}
+
+public sealed class UpdateSettings
+{
+    public UpdateMode Mode { get; set; } = UpdateMode.Automatic;
+}
+
 public sealed class OrbSettings
 {
     public const int CurrentVersion = 3;
@@ -118,6 +130,7 @@ public sealed class OrbSettings
     public TimerSettings Timers { get; set; } = new();
     public EffectSettings Effects { get; set; } = new();
     public AdvancedSettings Advanced { get; set; } = new();
+    public UpdateSettings Updates { get; set; } = new();
 
     public ThemeSpec ResolveTheme() =>
         string.Equals(Appearance.Theme, "custom", StringComparison.OrdinalIgnoreCase) && Appearance.CustomTheme is not null

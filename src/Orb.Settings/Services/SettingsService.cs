@@ -66,6 +66,7 @@ internal sealed class SettingsService : IDisposable
     {
         settings.Media.VlcPassword = Current.Media.VlcPassword;
         settings.Calendar.Urls = Current.Calendar.Urls;
+        settings.Updates = Current.Updates;
         Current = settings;
         Flush();
         Reloaded?.Invoke();

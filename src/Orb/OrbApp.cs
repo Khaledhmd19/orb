@@ -38,6 +38,7 @@ internal sealed unsafe partial class OrbApp : IDisposable
     private readonly CalendarService _calendar = new();
     private readonly HashSet<string> _alerted = [];
     private Timer? _calendarTick;
+    private UpdateAgent? _updates;
     private readonly DownloadWatcher _downloads = new();
     private ThumbnailCache _thumbs = null!;
     private ClipboardHistory _clipboard = null!;
@@ -121,7 +122,7 @@ internal sealed unsafe partial class OrbApp : IDisposable
         _visualizer = new Visualizer();
         _scene = new IslandScene(_kit, _media, _audio, _visualizer)
         {
-            OpenSettings = OpenSettings,
+            OpenSettings = () => OpenSettings(),
             ShowMenu = () => _tray.ShowMenu(),
             BatteryInfo = BatteryInfo,
             CaptureAvailable = BackdropCapture.IsSupported,
@@ -180,6 +181,7 @@ internal sealed unsafe partial class OrbApp : IDisposable
         _tray.Add();
         _foregroundHook = User32.SetWinEventHook(User32.EVENT_SYSTEM_FOREGROUND, User32.EVENT_SYSTEM_FOREGROUND, 0, &OnForegroundChanged, 0, 0, User32.WINEVENT_OUTOFCONTEXT | User32.WINEVENT_SKIPOWNPROCESS);
 
+        StartUpdates();
         Log.Info("orb started");
         Loop();
     }
@@ -536,6 +538,9 @@ internal sealed unsafe partial class OrbApp : IDisposable
             case TrayIcon.CmdSettings:
                 OpenSettings();
                 break;
+            case TrayIcon.CmdUpdate:
+                OpenSettings("updates");
+                break;
             case TrayIcon.CmdPause:
                 _scene.Paused = !_scene.Paused;
                 _tray.Paused = _scene.Paused;
@@ -567,7 +572,27 @@ internal sealed unsafe partial class OrbApp : IDisposable
         _dirty = true;
     }
 
-    private void OpenSettings()
+    private void StartUpdates()
+    {
+        _updates = new UpdateAgent(() => _settings.Updates.Mode, () => UserPresence.IsAway() && !_scene.Timer.Active, UserPresence.IsPresent);
+        _tray.PendingUpdate = () => _updates.PendingVersion;
+        _updates.Available += version => _ui.Post(() => NotifyUpdate(L.F("Orb {0} is available", version), L.T("Click to see what's new and update")));
+        _updates.Updated += version => _ui.Post(() => NotifyUpdate(L.F("Orb was updated to {0}", version), L.T("See what changed")));
+        _updates.Report += (message, error) =>
+        {
+            if (error is null) Log.Info($"update {message}");
+            else Log.Error("update", error);
+        };
+        _updates.Start();
+    }
+
+    private void NotifyUpdate(string title, string body)
+    {
+        _scene.PostNotice(new Notice { App = "Orb", Title = title, Body = body, SettingsPage = "updates", DurationMs = 9000 });
+        _dirty = true;
+    }
+
+    private void OpenSettings(string? page = null)
     {
         var candidates = new[]
         {
@@ -583,7 +608,7 @@ internal sealed unsafe partial class OrbApp : IDisposable
         }
         try
         {
-            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(exe, page is null ? "" : $"--page {page}") { UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -807,6 +832,7 @@ internal sealed unsafe partial class OrbApp : IDisposable
         DragDrop.Revoke(_window.Handle);
         _downloads.Dispose();
         _calendarTick?.Dispose();
+        _updates?.Dispose();
         _calendar.Dispose();
         _stats.Dispose();
         _overlay?.Dispose();

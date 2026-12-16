@@ -293,6 +293,11 @@ internal sealed unsafe partial class OrbApp
     {
         try
         {
+            if (notice.SettingsPage is { } page)
+            {
+                OpenSettings(page);
+                return;
+            }
             if (!string.IsNullOrEmpty(notice.Url))
             {
                 OpenTarget(notice.Url);

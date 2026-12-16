@@ -17,6 +17,9 @@ public partial class MainWindow : Window
     private readonly SettingsService _settings = new();
     private readonly OrbClient _client;
     private List<SettingsPage> _pages = [];
+    private readonly Updater _updater = new();
+    private Action _refreshUpdates = () => { };
+    private FrameworkElement? _updateDot;
     private string _query = "";
     private bool _micaActive;
 
@@ -49,9 +52,11 @@ public partial class MainWindow : Window
 
         _settings.Reloaded += () => Rebuild();
         ThemeManager.Changed += ApplyBackdrop;
+        _updater.Changed += () => Dispatcher.BeginInvoke(OnUpdaterChanged);
 
         BuildPages();
         Nav.SelectedIndex = Math.Max(0, _pages.FindIndex(p => string.Equals(p.Key, initialPage, StringComparison.OrdinalIgnoreCase)));
+        if (_settings.Current.Updates.Mode != UpdateMode.Manual && (UpdateState.Load().LastCheckUtc is not { } last || DateTime.UtcNow - last > TimeSpan.FromMinutes(30))) _ = _updater.CheckAsync();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -114,6 +119,7 @@ public partial class MainWindow : Window
             EffectsPage.Create(builder),
             SharePage.Create(builder),
             AdvancedPage.Create(builder, _settings.Reset),
+            UpdatesPage.Create(builder, _updater, out _refreshUpdates),
             AboutPage.Create(builder),
         ];
 
@@ -123,9 +129,16 @@ public partial class MainWindow : Window
             Nav.Items.Add(new ListBoxItem { Content = NavContent(page), Tag = page });
         }
         ApplyFilter();
+        OnUpdaterChanged();
     }
 
-    private static FrameworkElement NavContent(SettingsPage page)
+    private void OnUpdaterChanged()
+    {
+        _refreshUpdates();
+        if (_updateDot is not null) _updateDot.Visibility = _updater.HasUpdate ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private FrameworkElement NavContent(SettingsPage page)
     {
         var tile = new Border
         {
@@ -153,6 +166,11 @@ public partial class MainWindow : Window
         var panel = new StackPanel { Orientation = Orientation.Horizontal };
         panel.Children.Add(tile);
         panel.Children.Add(title);
+        if (page.Key == "updates")
+        {
+            _updateDot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Margin = new Thickness(8, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center }.Res(Border.BackgroundProperty, "DangerBrush");
+            panel.Children.Add(_updateDot);
+        }
         return panel;
     }
 

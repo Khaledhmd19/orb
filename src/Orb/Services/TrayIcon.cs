@@ -19,6 +19,7 @@ internal sealed unsafe class TrayIcon : IDisposable
     public const int CmdClipboard = 6;
     public const int CmdTimer = 7;
     public const int CmdCalendar = 8;
+    public const int CmdUpdate = 9;
     public const int CmdThemeBase = 100;
 
     private readonly IslandWindow _window;
@@ -38,6 +39,7 @@ internal sealed unsafe class TrayIcon : IDisposable
 
     public event Action<int>? Command;
     public Func<IReadOnlyList<(int Id, string Text, bool Checked)>>? ThemeItems { get; set; }
+    public Func<string?>? PendingUpdate { get; set; }
     public bool Paused { get; set; }
 
     public void Add()
@@ -94,6 +96,11 @@ internal sealed unsafe class TrayIcon : IDisposable
         var themes = User32.CreatePopupMenu();
         try
         {
+            if (PendingUpdate?.Invoke() is { } version)
+            {
+                User32.AppendMenu(menu, User32.MF_STRING, CmdUpdate, L.F("Update to {0}…", version));
+                User32.AppendMenu(menu, User32.MF_SEPARATOR, 0, null);
+            }
             User32.AppendMenu(menu, User32.MF_STRING, CmdQuick, L.T("Quick actions"));
             User32.AppendMenu(menu, User32.MF_STRING, CmdShelf, L.T("File shelf"));
             User32.AppendMenu(menu, User32.MF_STRING, CmdClipboard, L.T("Clipboard history"));

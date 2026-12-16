@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Orb.Core/Orb.Core.csproj" />
+    <Project Path="src/Orb.Settings/Orb.Settings.csproj" />
+    <Project Path="src/Orb/Orb.csproj" />
+  </Folder>
+</Solution>

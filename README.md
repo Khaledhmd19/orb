@@ -2,6 +2,8 @@
 
 Orb adds a compact floating control surface to Windows for quick actions, media, timers, notifications, and system status.
 
+![Orb appearance settings](docs/images/orb-appearance.jpg)
+
 > **Early preview:** Orb is still under development. This release is for Windows x64. The app has no automatic app updater yet; check the [latest release](../../releases/latest) for updates.
 
 ## Highlights

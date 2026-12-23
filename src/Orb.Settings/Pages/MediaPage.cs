@@ -18,6 +18,13 @@ internal static class MediaPage
             .When(() => m.AutoExpandOnTrackChange);
         p.Preview("Try it", null, ("Now Playing", "media"), ("Track Change", "track"));
 
+        p.Group("Lyrics", "Off by default. When on, Orb sends the song's title, artist and length to lrclib.net to look up the words. Not every song has them.");
+        p.Toggle("Show lyrics", null, () => m.Lyrics, v => m.Lyrics = v);
+        p.Toggle("Show the current line in the compact island", "Takes the place of the song title.", () => m.LyricsInCompact, v => m.LyricsInCompact = v).When(() => m.Lyrics);
+
+        p.Group("App Volume", "Change the volume of each app from the island.");
+        p.Preview("Try it", null, ("Open app volume", "mixer"));
+
         p.Group("Visualizer");
         p.Segmented("Style", null, () => m.Visualizer, v => m.Visualizer = v,
             (VisualizerStyle.Bars, "Bars"), (VisualizerStyle.Wave, "Wave"), (VisualizerStyle.Dots, "Dots"), (VisualizerStyle.Off, "Off"));

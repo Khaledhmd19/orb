@@ -9,7 +9,10 @@ Orb adds a compact floating control surface to Windows for quick actions, media,
 ## Highlights
 
 - Quick actions, media controls, timers, and system status in a compact island
-- File shelf, clipboard history, and notification panels
+- File shelf, clipboard history, and notification history with rules for each app
+- Eight positions: corners, top, bottom, left, and right
+- Volume for each app, meeting join buttons, and microphone and camera indicators
+- Optional song lyrics (lrclib.net) and weather (open-meteo.com), both off by default
 - Appearance, animation, and screen-effect settings
 - English and Arabic interface support
 - Optional start-with-Windows setup

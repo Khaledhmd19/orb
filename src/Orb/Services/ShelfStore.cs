@@ -8,6 +8,7 @@ internal sealed class ShelfItem
 {
     public string Path { get; set; } = "";
     public DateTime AddedUtc { get; set; } = DateTime.UtcNow;
+    public bool Pinned { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string Name => System.IO.Path.GetFileName(Path.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : Path;
@@ -27,20 +28,22 @@ internal sealed class ShelfStore
 
     public event Action? Changed;
 
-    public void Load()
+    public bool Load()
     {
         try
         {
-            if (!File.Exists(FilePath)) return;
+            if (!File.Exists(FilePath)) return true;
             var loaded = JsonSerializer.Deserialize<List<ShelfItem>>(File.ReadAllText(FilePath), SettingsStore.JsonOptions);
-            if (loaded is null) return;
+            if (loaded is null) return false;
             _items.Clear();
             _items.AddRange(loaded.Where(i => !string.IsNullOrWhiteSpace(i.Path)));
             Version++;
+            return true;
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
             Log.Error("shelf.load", ex);
+            return false;
         }
     }
 
@@ -51,21 +54,35 @@ internal sealed class ShelfStore
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
             if (_items.Any(i => string.Equals(i.Path, path, StringComparison.OrdinalIgnoreCase))) continue;
-            _items.Insert(0, new ShelfItem { Path = path });
+            _items.Insert(_items.Count(i => i.Pinned), new ShelfItem { Path = path });
             added++;
         }
-        while (_items.Count > Math.Max(1, max)) _items.RemoveAt(_items.Count - 1);
+        while (_items.Count > Math.Max(1, max))
+        {
+            var last = _items.FindLastIndex(i => !i.Pinned);
+            if (last < 0) break;
+            _items.RemoveAt(last);
+        }
         if (added > 0) Commit();
         return added;
     }
 
-    public int Remove(ShelfItem item)
+    public List<(ShelfItem Item, int Index)> Remove(IReadOnlyCollection<ShelfItem> items)
     {
-        var index = _items.IndexOf(item);
-        if (index < 0) return -1;
-        _items.RemoveAt(index);
+        var removed = _items.Select((item, index) => (item, index)).Where(x => items.Contains(x.item)).ToList();
+        if (removed.Count == 0) return removed;
+        _items.RemoveAll(items.Contains);
         Commit();
-        return index;
+        return removed;
+    }
+
+    public void SetPinned(IReadOnlyCollection<ShelfItem> items, bool pinned)
+    {
+        foreach (var item in items) item.Pinned = pinned;
+        var sorted = _items.OrderByDescending(i => i.Pinned).ToList();
+        _items.Clear();
+        _items.AddRange(sorted);
+        Commit();
     }
 
     public void Restore(IEnumerable<(ShelfItem Item, int Index)> removed)
@@ -79,9 +96,7 @@ internal sealed class ShelfStore
 
     public void Clear()
     {
-        if (_items.Count == 0) return;
-        _items.Clear();
-        Commit();
+        if (_items.RemoveAll(i => !i.Pinned) > 0) Commit();
     }
 
     private void Commit()

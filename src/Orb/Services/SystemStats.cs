@@ -18,15 +18,24 @@ internal sealed class SystemStats : IDisposable
     private ulong _lastTotal;
     private DateTime _lastSample;
     private volatile bool _paused;
+    private volatile bool _gpuWanted;
+    private readonly GpuMeter _gpuMeter = new();
 
     public float DownBytesPerSec { get; private set; }
     public float UpBytesPerSec { get; private set; }
     public float Cpu { get; private set; }
     public float Memory { get; private set; }
+    public float? Gpu { get; private set; }
     public double MemoryUsedGb { get; private set; }
     public double MemoryTotalGb { get; private set; }
 
     public event Action? Updated;
+
+    public bool GpuWanted
+    {
+        get => _gpuWanted;
+        set => _gpuWanted = value;
+    }
 
     public void Start()
     {
@@ -86,6 +95,15 @@ internal sealed class SystemStats : IDisposable
                 Memory = mem.dwMemoryLoad / 100f;
                 MemoryTotalGb = mem.ullTotalPhys / 1073741824.0;
                 MemoryUsedGb = (mem.ullTotalPhys - mem.ullAvailPhys) / 1073741824.0;
+            }
+
+            if (_gpuWanted)
+            {
+                if (_gpuMeter.Read() is { } gpu) Gpu = gpu;
+            }
+            else
+            {
+                _gpuMeter.Close();
             }
 
             lock (_gate)

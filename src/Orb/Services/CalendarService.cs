@@ -1,11 +1,12 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Orb.Core;
 
 namespace Orb.Services;
 
-internal sealed record CalendarEvent(DateTime Start, DateTime End, string Title, string Location, bool AllDay);
+internal sealed record CalendarEvent(DateTime Start, DateTime End, string Title, string Location, bool AllDay, string? JoinUrl = null);
 
-internal sealed class CalendarService : IDisposable
+internal sealed partial class CalendarService : IDisposable
 {
     private const int MaxBytes = 5 * 1024 * 1024;
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -184,6 +185,35 @@ internal sealed class CalendarService : IDisposable
         return local;
     }
 
+    private static string? JoinLink(List<Prop> props)
+    {
+        foreach (var name in new[] { "X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL", "LOCATION", "URL", "DESCRIPTION" })
+        {
+            foreach (var prop in props.Where(p => p.Name == name))
+            {
+                foreach (Match match in Link().Matches(Text(prop.Value)))
+                {
+                    if (Uri.TryCreate(match.Value.TrimEnd('.', ',', ')'), UriKind.Absolute, out var uri) && IsMeeting(uri)) return uri.AbsoluteUri;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static bool IsMeeting(Uri uri)
+    {
+        var host = uri.Host.ToLowerInvariant();
+        var path = uri.AbsolutePath;
+        bool On(string domain) => host == domain || host.EndsWith("." + domain, StringComparison.Ordinal);
+        if (host is "teams.microsoft.com" or "teams.live.com" or "teams.cloud.microsoft") return path.StartsWith("/l/meetup-join", StringComparison.Ordinal) || path.StartsWith("/meet", StringComparison.Ordinal);
+        if (On("zoom.us")) return path.StartsWith("/j/", StringComparison.Ordinal) || path.StartsWith("/my/", StringComparison.Ordinal) || path.StartsWith("/w/", StringComparison.Ordinal);
+        if (host == "meet.google.com") return path.Length > 3;
+        return On("webex.com") && path.Length > 3;
+    }
+
+    [GeneratedRegex(@"https://[^\s<>""']+", RegexOptions.IgnoreCase)]
+    private static partial Regex Link();
+
     private static TimeSpan? ParseDuration(string value)
     {
         try
@@ -203,6 +233,7 @@ internal sealed class CalendarService : IDisposable
         var title = Text(props.FirstOrDefault(p => p.Name == "SUMMARY")?.Value ?? L.T("(No title)"));
         var location = Text(props.FirstOrDefault(p => p.Name == "LOCATION")?.Value ?? "");
         if (props.FirstOrDefault(p => p.Name == "STATUS")?.Value.Equals("CANCELLED", StringComparison.OrdinalIgnoreCase) == true) return;
+        var join = JoinLink(props);
         TimeSpan length;
         var endProp = props.FirstOrDefault(p => p.Name == "DTEND");
         var durProp = props.FirstOrDefault(p => p.Name == "DURATION");
@@ -224,7 +255,7 @@ internal sealed class CalendarService : IDisposable
         var rule = props.FirstOrDefault(p => p.Name == "RRULE")?.Value;
         if (rule is null)
         {
-            if (start + length > from && start < to) output.Add(new CalendarEvent(start, start + length, title, location, allDay));
+            if (start + length > from && start < to) output.Add(new CalendarEvent(start, start + length, title, location, allDay, join));
             return;
         }
 
@@ -249,7 +280,7 @@ internal sealed class CalendarService : IDisposable
                 if (until is { } u && c > u) return;
                 produced++;
                 if (c >= to) return;
-                if (c + length > from && !excluded.Contains(c)) output.Add(new CalendarEvent(c, c + length, title, location, allDay));
+                if (c + length > from && !excluded.Contains(c)) output.Add(new CalendarEvent(c, c + length, title, location, allDay, join));
             }
             cursor = freq switch
             {

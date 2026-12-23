@@ -1,9 +1,15 @@
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
+using Orb.Core;
+using Orb.Native;
+using Orb.Services;
 
 namespace Orb.Media;
 
 internal sealed record AudioDevice(string Id, string Name, bool IsDefault);
+
+internal sealed record AppVolume(string Key, string Name, string? Path, float Volume, bool Muted);
 
 internal sealed unsafe partial class AudioService : IDisposable
 {
@@ -13,6 +19,7 @@ internal sealed unsafe partial class AudioService : IDisposable
     private MMDevice? _output;
     private MMDevice? _input;
     private bool _suppressNextOsd;
+    private readonly Dictionary<string, List<AudioSessionControl>> _sessions = [];
 
     public AudioService(UiDispatcher ui) => _ui = ui;
 
@@ -21,6 +28,7 @@ internal sealed unsafe partial class AudioService : IDisposable
     public bool MicMuted { get; private set; }
     public string OutputName { get; private set; } = "";
     public IReadOnlyList<AudioDevice> Outputs { get; private set; } = [];
+    public IReadOnlyList<AppVolume> Apps { get; private set; } = [];
 
     public event Action<float, bool, bool>? VolumeChanged;
     public event Action<bool>? MicMuteChanged;
@@ -49,6 +57,8 @@ internal sealed unsafe partial class AudioService : IDisposable
         {
             if (_output is not null) _output.AudioEndpointVolume.OnVolumeNotification -= OnOutputVolume;
             if (_input is not null) _input.AudioEndpointVolume.OnVolumeNotification -= OnInputVolume;
+            ReleaseSessions();
+            Apps = [];
             _output?.Dispose();
             _input?.Dispose();
             _output = _enumerator.TryGetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia, out var o) ? o : null;
@@ -91,6 +101,82 @@ internal sealed unsafe partial class AudioService : IDisposable
         {
             Log.Error("audio.devices", ex);
         }
+    }
+
+    public void RefreshApps()
+    {
+        ReleaseSessions();
+        if (_output is null) return;
+        try
+        {
+            var manager = _output.AudioSessionManager;
+            manager.RefreshSessions();
+            var sessions = manager.Sessions;
+            var apps = new Dictionary<string, AppVolume>();
+            for (var i = 0; i < sessions.Count; i++)
+            {
+                var session = sessions[i];
+                if (session.State == AudioSessionState.AudioSessionStateExpired)
+                {
+                    session.Dispose();
+                    continue;
+                }
+                var system = session.IsSystemSoundsSession;
+                var path = system ? null : Kernel32X.ProcessPath(session.GetProcessID);
+                if (!system && path is null)
+                {
+                    session.Dispose();
+                    continue;
+                }
+                var key = path ?? "system";
+                if (!_sessions.TryGetValue(key, out var group)) _sessions[key] = group = [];
+                group.Add(session);
+                if (apps.ContainsKey(key)) continue;
+                var name = path is null ? L.T("System sounds") : AppNames.For(path) ?? Path.GetFileNameWithoutExtension(path);
+                apps[key] = new AppVolume(key, name, path, session.SimpleAudioVolume.Volume, session.SimpleAudioVolume.Mute);
+            }
+            Apps = apps.Values.OrderBy(a => a.Path is null).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("audio.apps", ex);
+        }
+    }
+
+    public void SetAppVolume(string key, float value)
+    {
+        value = Math.Clamp(value, 0f, 1f);
+        ChangeApp(key, a => a with { Volume = value, Muted = a.Muted && value <= 0f }, s =>
+        {
+            s.Volume = value;
+            if (value > 0f && s.Mute) s.Mute = false;
+        });
+    }
+
+    public void ToggleAppMute(string key)
+    {
+        if (Apps.FirstOrDefault(a => a.Key == key) is not { } app) return;
+        ChangeApp(key, a => a with { Muted = !app.Muted }, s => s.Mute = !app.Muted);
+    }
+
+    private void ChangeApp(string key, Func<AppVolume, AppVolume> update, Action<SimpleAudioVolume> apply)
+    {
+        if (!_sessions.TryGetValue(key, out var group)) return;
+        try
+        {
+            foreach (var session in group) apply(session.SimpleAudioVolume);
+            Apps = Apps.Select(a => a.Key == key ? update(a) : a).ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("audio.app", ex);
+        }
+    }
+
+    public void ReleaseSessions()
+    {
+        foreach (var session in _sessions.Values.SelectMany(g => g)) session.Dispose();
+        _sessions.Clear();
     }
 
     private void OnOutputVolume(AudioVolumeNotificationData data)
@@ -204,6 +290,7 @@ internal sealed unsafe partial class AudioService : IDisposable
         catch (Exception)
         {
         }
+        ReleaseSessions();
         _notifications?.Dispose();
         _output?.Dispose();
         _input?.Dispose();

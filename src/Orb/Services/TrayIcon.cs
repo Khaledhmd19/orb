@@ -20,6 +20,8 @@ internal sealed unsafe class TrayIcon : IDisposable
     public const int CmdTimer = 7;
     public const int CmdCalendar = 8;
     public const int CmdUpdate = 9;
+    public const int CmdNotices = 10;
+    public const int CmdMixer = 11;
     public const int CmdThemeBase = 100;
 
     private readonly IslandWindow _window;
@@ -106,6 +108,8 @@ internal sealed unsafe class TrayIcon : IDisposable
             User32.AppendMenu(menu, User32.MF_STRING, CmdClipboard, L.T("Clipboard history"));
             User32.AppendMenu(menu, User32.MF_STRING, CmdTimer, L.T("Timer"));
             User32.AppendMenu(menu, User32.MF_STRING, CmdCalendar, L.T("Calendar"));
+            User32.AppendMenu(menu, User32.MF_STRING, CmdNotices, L.T("Notification history"));
+            User32.AppendMenu(menu, User32.MF_STRING, CmdMixer, L.T("App volume"));
             User32.AppendMenu(menu, User32.MF_SEPARATOR, 0, null);
             User32.AppendMenu(menu, User32.MF_STRING, CmdSettings, L.T("Settings…"));
             foreach (var (id, text, isChecked) in ThemeItems?.Invoke() ?? [])

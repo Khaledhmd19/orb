@@ -41,10 +41,20 @@ public sealed class SettingsStore : IDisposable
         if (node is null || settings is null) return null;
         var version = node["version"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : 1;
         if (version >= OrbSettings.CurrentVersion) return settings;
+        if (version < 4) UpgradeMuted(node, settings.Notifications);
         if (version < 3) UpgradeEffects(settings.Effects);
         if (version < 2) UpgradeLayout(node, settings);
         settings.Version = OrbSettings.CurrentVersion;
         return settings;
+    }
+
+    private static void UpgradeMuted(JsonNode node, NotificationSettings notifications)
+    {
+        if (node["notifications"]?["mutedApps"] is not JsonArray muted) return;
+        foreach (var item in muted)
+        {
+            if (item is JsonValue v && v.TryGetValue<string>(out var app) && !string.IsNullOrWhiteSpace(app)) notifications.Mute(app);
+        }
     }
 
     private static void UpgradeEffects(EffectSettings effects)

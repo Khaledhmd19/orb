@@ -1,6 +1,5 @@
 using Orb.Core;
 using Orb.Settings.Controls;
-using Orb.Settings.Services;
 
 namespace Orb.Settings.Pages;
 
@@ -12,7 +11,7 @@ internal static class BehaviorPage
         (IdleContent.Clock, "Clock"),
         (IdleContent.Date, "Date"),
         (IdleContent.NetworkSpeed, "Internet speed"),
-        (IdleContent.System, "CPU and memory"),
+        (IdleContent.System, "CPU, memory and GPU"),
         (IdleContent.Battery, "Battery"),
         (IdleContent.Volume, "Volume"),
         (IdleContent.NextEvent, "Next meeting"),
@@ -31,6 +30,7 @@ internal static class BehaviorPage
         ], 230);
         p.Toggle("Hide in fullscreen apps", "Games, videos and presentations.", () => s.HideInFullscreen, v => s.HideInFullscreen = v);
         p.Toggle("Step aside over maximized title bars", "Hides the idle pill when a maximized window's title bar is underneath.", () => s.HideOnMaximizedTitleBar, v => s.HideOnMaximizedTitleBar = v);
+        p.Toggle("Show a dot when the microphone or camera is on", "Orange for the microphone, green for the camera. Hover over the island to see which app.", () => s.ShowPrivacyDots, v => s.ShowPrivacyDots = v);
         p.Toggle("Start with Windows", null, () => s.StartWithWindows, v => s.StartWithWindows = v);
 
         p.Group("Idle Display", "What the small pill shows when nothing else is going on. Pick a second item to show both side by side.");
@@ -40,7 +40,7 @@ internal static class BehaviorPage
         p.Toggle("Show speed when nothing is moving", null, () => p.S.Stats.ShowZeroSpeed, v => p.S.Stats.ShowZeroSpeed = v)
             .When(() => s.IdleContent == IdleContent.NetworkSpeed || s.IdleContentExtra == IdleContent.NetworkSpeed);
 
-        p.Group("Hover View", "What opens when you point at the island. The clock view and the player keep their own look, with small section icons in the corner.");
+        p.Group("Hover View", "What opens when you point at the island. The clock view and the player keep their own look, with a row of shortcuts below.");
         p.Choice("When hovering", null, () => s.HoverView, v => s.HoverView = v,
         [
             (HoverView.Overview, "Clock and info, or the player"),
@@ -51,26 +51,6 @@ internal static class BehaviorPage
 
         p.Group("Hide While These Apps Are In Front", "Handy for games and presentations. Use the process name, e.g. Valorant or POWERPNT.");
         p.Block(new ListEditor(() => s.HideWhenForeground, p.Changer(), "No apps.", "App name"), "hide apps foreground games");
-
-        p.Group("Position");
-        p.Choice("Display", null, () => s.Monitor, v => s.Monitor = v,
-        [
-            (MonitorMode.Primary, "Primary display"),
-            (MonitorMode.FollowCursor, "Follow the cursor"),
-            (MonitorMode.Specific, "A specific display"),
-        ], 210);
-        var monitors = Native.GetMonitors();
-        var monitorOptions = monitors.Select(m => ((string?)m.Device, m.FriendlyName)).ToList();
-        if (s.MonitorDevice is not null && monitors.All(m => m.Device != s.MonitorDevice))
-        {
-            monitorOptions.Insert(0, (s.MonitorDevice, L.F("{0} (disconnected)", s.MonitorDevice)));
-        }
-        p.Choice("Which display", null, () => s.MonitorDevice, v => s.MonitorDevice = v, monitorOptions, 250)
-            .When(() => s.Monitor == MonitorMode.Specific);
-        p.Toggle("Attach to top edge", "Notch style: flat top that melts into the screen edge.", () => s.AttachedToEdge, v => s.AttachedToEdge = v);
-        p.Slider("Top offset", null, () => s.TopOffset, v => s.TopOffset = (float)v, 0, 48, 1, v => PageBuilder.Format(v, " px"))
-            .When(() => !s.AttachedToEdge);
-        p.Slider("Horizontal offset", "Nudge left or right of centre.", () => s.HorizontalOffset, v => s.HorizontalOffset = (float)v, -600, 600, 5, v => PageBuilder.Format(v, " px"));
 
         p.Group("Interaction");
         p.Segmented("Expand on", null, () => s.ExpandTrigger, v => s.ExpandTrigger = v,

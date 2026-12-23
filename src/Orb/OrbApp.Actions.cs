@@ -120,6 +120,12 @@ internal sealed unsafe partial class OrbApp
             case "stats":
                 _scene.TogglePanel(Panel.Stats, now);
                 break;
+            case "notices":
+                _scene.TogglePanel(Panel.Notices, now);
+                break;
+            case "mixer":
+                _scene.TogglePanel(Panel.Mixer, now);
+                break;
             case "expand":
                 _scene.ToggleExpanded(now);
                 break;
@@ -279,14 +285,95 @@ internal sealed unsafe partial class OrbApp
         }), TaskContinuationOptions.OnlyOnRanToCompletion);
     }
 
-    private void DragOut(ShelfItem item)
+    private void DragOut(IReadOnlyList<ShelfItem> items)
     {
-        if (Diagnostics) Log.Info($"diag dragout {item.Path}");
-        var effect = DragDrop.StartDrag([item.Path]);
+        if (Diagnostics) Log.Info($"diag dragout {string.Join(" | ", items.Select(i => i.Path))}");
+        var effect = DragDrop.StartDrag(items.Select(i => i.Path).ToList());
         if (Diagnostics) Log.Info($"diag dragout effect={effect}");
         _scene.AfterExternalDrag();
-        if (effect == Ole32.DROPEFFECT_MOVE || _settings.Shelf.RemoveAfterDragOut && effect != Ole32.DROPEFFECT_NONE) _shelf.Remove(item);
+        if (effect == Ole32.DROPEFFECT_MOVE || _settings.Shelf.RemoveAfterDragOut && effect != Ole32.DROPEFFECT_NONE) _shelf.Remove(items);
         _dirty = true;
+    }
+
+    private void ZipFiles(IReadOnlyList<ShelfItem> items)
+    {
+        var paths = items.Select(i => i.Path).ToList();
+        _scene.ShowShelfNote(L.T("Zipping…"));
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var zip = ShelfZip.Create(paths);
+                _ui.Post(() =>
+                {
+                    _shelf.Add([zip], _settings.Shelf.MaxItems);
+                    _scene.ShowShelfNote(L.T("Saved in Downloads"));
+                });
+            }
+            catch (Exception ex)
+            {
+                Log.Error("shelf.zip", ex);
+                _ui.Post(() => _scene.ShowShelfNote(L.T("Couldn't make the zip")));
+            }
+        });
+    }
+
+    private bool ClipToShelf(ClipEntry entry)
+    {
+        if (ClipboardHistory.SaveFile(entry) is not { } path) return false;
+        _shelf.Add([path], _settings.Shelf.MaxItems);
+        return true;
+    }
+
+    private void Typing(bool on)
+    {
+        if (on)
+        {
+            _typedFrom = User32.GetForegroundWindow();
+            _window.TakeFocus();
+            return;
+        }
+        if (_typedFrom != 0 && User32.GetForegroundWindow() == _window.Handle) User32.SetForegroundWindow(_typedFrom);
+        _typedFrom = 0;
+    }
+
+    private void MuteApp(string app)
+    {
+        _settings.Notifications.Mute(app);
+        Persist();
+    }
+
+    private void ReceiveNotification(string app, string appId, string title, string body, byte[]? icon)
+    {
+        var settings = _settings.Notifications;
+        var rule = settings.RuleFor(app);
+        if (rule?.Mode == NotificationMode.Mute) return;
+        if (rule?.Mode == NotificationMode.HideText)
+        {
+            title = L.T("New notification");
+            body = "";
+        }
+        var entry = new NoticeEntry { App = app, AppId = appId, Title = title, Body = body, Icon = icon };
+        _scene.History.Add(entry);
+        _dirty = true;
+        if (settings.DoNotDisturb) return;
+        if (_scene.FocusQuiet)
+        {
+            _scene.CountFocusMiss();
+            return;
+        }
+        _scene.PostNotice(new Notice
+        {
+            App = app,
+            AppId = appId,
+            Title = title,
+            Body = body,
+            Icon = icon,
+            DurationMs = settings.DurationMs,
+            Entry = entry,
+            Style = rule?.Effect,
+            NoEffect = rule?.NoEffect == true,
+        });
     }
 
     private void ActivateNotice(Notice notice)
@@ -354,7 +441,9 @@ internal sealed unsafe partial class OrbApp
             if (!string.IsNullOrEmpty(e.Location)) body += $" · {e.Location}";
             if (!_settings.Notifications.DoNotDisturb)
             {
-                _scene.PostNotice(new Notice { App = L.T("Calendar"), Title = e.Title, Body = body, DurationMs = 7000, Color = new OrbColor(1f, 0.62f, 0.04f) });
+                var notice = new Notice { App = L.T("Calendar"), Title = e.Title, Body = body, DurationMs = e.JoinUrl is null ? 7000 : 15000, Color = new OrbColor(1f, 0.62f, 0.04f), Click = () => _scene.OpenPanel(Panel.Calendar, DateTime.UtcNow) };
+                if (e.JoinUrl is { } link) notice.Actions.Add((L.T("Join"), () => OpenTarget(link)));
+                _scene.PostNotice(notice);
             }
             TriggerEffect("calendar", null);
             _dirty = true;
@@ -392,7 +481,13 @@ internal sealed unsafe partial class OrbApp
             _dirty = true;
             return;
         }
-        var style = fx.StyleFor(eventId);
+        EffectStyle? chosen = null;
+        if (eventId.StartsWith("notification:", StringComparison.Ordinal))
+        {
+            if (Enum.TryParse<EffectStyle>(eventId[13..], true, out var picked) && picked != EffectStyle.Auto) chosen = picked;
+            eventId = "notification";
+        }
+        var style = chosen ?? fx.StyleFor(eventId);
         if (eventId.StartsWith("test:", StringComparison.Ordinal))
         {
             if (Enum.TryParse<EffectStyle>(eventId[5..], true, out var asked) && asked != EffectStyle.Auto) style = asked;

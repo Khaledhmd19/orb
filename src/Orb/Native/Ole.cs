@@ -191,19 +191,24 @@ internal static unsafe class DragDrop
 
     public static uint StartDrag(IReadOnlyList<string> paths)
     {
-        nint absolute = 0;
-        nint parent = 0;
+        var items = new List<nint>();
+        nint array = 0;
         nint dataObject = 0;
         nint source = 0;
         try
         {
-            if (paths.Count == 0) return Ole32.DROPEFFECT_NONE;
-            if (Shell32X.SHParseDisplayName(paths[0], 0, out absolute, 0, out _) != 0 || absolute == 0) return Ole32.DROPEFFECT_NONE;
-            parent = Shell32X.ILClone(absolute);
-            Shell32X.ILRemoveLastID(parent);
-            var child = Shell32X.ILFindLastID(absolute);
+            foreach (var path in paths)
+            {
+                if (Shell32X.SHParseDisplayName(path, 0, out var absolute, 0, out _) == 0 && absolute != 0) items.Add(absolute);
+            }
+            if (items.Count == 0) return Ole32.DROPEFFECT_NONE;
+            int created;
+            fixed (nint* p = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(items)) created = Shell32X.SHCreateShellItemArrayFromIDLists((uint)items.Count, p, out array);
+            if (created != 0) return Ole32.DROPEFFECT_NONE;
             var iid = Ole32.IID_IDataObject;
-            if (Shell32X.SHCreateDataObject(parent, 1, &child, 0, in iid, out dataObject) != 0) return Ole32.DROPEFFECT_NONE;
+            var handler = Shell32X.BHID_DataObject;
+            var bind = (delegate* unmanaged[Stdcall]<nint, nint, Guid*, Guid*, nint*, int>)(*(void***)array)[3];
+            if (bind(array, 0, &handler, &iid, &dataObject) != 0) return Ole32.DROPEFFECT_NONE;
             if (Environment.GetEnvironmentVariable("ORB_DIAG") == "1")
             {
                 var probe = (IDataObjectCom)Wrappers.GetOrCreateObjectForComInstance(dataObject, CreateObjectFlags.None);
@@ -219,8 +224,8 @@ internal static unsafe class DragDrop
         }
         finally
         {
-            if (absolute != 0) Ole32.CoTaskMemFree(absolute);
-            if (parent != 0) Ole32.CoTaskMemFree(parent);
+            foreach (var item in items) Ole32.CoTaskMemFree(item);
+            if (array != 0) Marshal.Release(array);
             if (dataObject != 0) Marshal.Release(dataObject);
             if (source != 0) Marshal.Release(source);
         }

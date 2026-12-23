@@ -23,18 +23,13 @@ internal sealed unsafe class EdgeOverlay : IDisposable
         public float Seed;
         public DateTime Asked;
         public DateTime? Start;
-
-        public bool NeedsCapture => Pass == "PSLiquid";
     }
 
     private readonly Gpu _gpu;
     private readonly List<Running> _running = [];
     private readonly Random _random = new();
     private EffectShader? _shader;
-    private BackdropCapture? _capture;
     private CompositionSurface? _surface;
-    private bool _captureFailed;
-    private bool _captured;
     private nint _hwnd;
     private nint _above;
     private int _x;
@@ -50,8 +45,6 @@ internal sealed unsafe class EdgeOverlay : IDisposable
     }
 
     public string? SnapshotPath { get; set; }
-
-    public nint MonitorHandle { get; set; }
 
     public RectangleF Island { get; set; }
 
@@ -100,7 +93,6 @@ internal sealed unsafe class EdgeOverlay : IDisposable
             _w = width;
             _h = height;
             _surface?.Resize(width, height);
-            _capture?.SetRegion(0, 0, width, height);
         }
         if (_shown) Position(0);
     }
@@ -130,8 +122,7 @@ internal sealed unsafe class EdgeOverlay : IDisposable
         _surface ??= new CompositionSurface(_gpu, _hwnd, _w, _h);
         if (_running.Count >= MaxRunning) _running.RemoveAt(0);
         var running = new Running { Pass = pass, Request = request, Duration = duration, Seed = _random.NextSingle() * 50f, Asked = now };
-        if (running.NeedsCapture) _running.Insert(0, running);
-        else _running.Add(running);
+        _running.Add(running);
         if (_shown) return;
         Position(User32.SWP_SHOWWINDOW);
         _shown = true;
@@ -141,11 +132,7 @@ internal sealed unsafe class EdgeOverlay : IDisposable
     {
         if (_surface is null || _shader is null || _hwnd == 0) return;
         var now = DateTime.UtcNow;
-        var ready = UpdateCapture();
-        foreach (var r in _running)
-        {
-            if (!r.NeedsCapture || ready || _captureFailed || (now - r.Asked).TotalSeconds > 0.3) r.Start ??= now;
-        }
+        foreach (var r in _running) r.Start ??= now;
         _running.RemoveAll(r => r.Start is { } start && (now - start).TotalSeconds >= r.Duration);
 
         var rtv = _surface.RenderTargetView;
@@ -153,8 +140,7 @@ internal sealed unsafe class EdgeOverlay : IDisposable
         foreach (var r in _running)
         {
             if (r.Start is not { } start) continue;
-            var source = r.NeedsCapture && ready ? _capture!.View : null;
-            _shader.Draw(rtv, _w, _h, r.Pass, Uniforms(r, (float)(now - start).TotalSeconds, source is not null), source);
+            _shader.Draw(rtv, _w, _h, r.Pass, Uniforms(r, (float)(now - start).TotalSeconds));
         }
         if (SnapshotPath is { } path)
         {
@@ -168,7 +154,7 @@ internal sealed unsafe class EdgeOverlay : IDisposable
         _shown = false;
     }
 
-    private EffectUniforms Uniforms(Running r, float seconds, bool hasSource)
+    private EffectUniforms Uniforms(Running r, float seconds)
     {
         var island = Island;
         var halfW = MathF.Max(island.Width / 2f / _scale, 30f);
@@ -179,7 +165,7 @@ internal sealed unsafe class EdgeOverlay : IDisposable
             View = new Vector4(_w / _scale, _h / _scale, _scale, seconds),
             Island = new Vector4((island.X + island.Width / 2f - _x) / _scale, (island.Y - _y) / _scale + halfH, halfW, halfH),
             Anim = new Vector4(Math.Clamp(seconds / r.Duration, 0f, 1f), q.Intensity, q.Size, q.CornerRadius),
-            Extra = new Vector4(q.Depth, r.Seed, hasSource ? 1f : 0f, r.Duration),
+            Extra = new Vector4(q.Depth, r.Seed, 0f, r.Duration),
             ColorA = q.Palette[0],
             ColorB = q.Palette[1],
             ColorC = q.Palette[2],
@@ -187,37 +173,8 @@ internal sealed unsafe class EdgeOverlay : IDisposable
         };
     }
 
-    private bool UpdateCapture()
-    {
-        if (!_running.Any(r => r.NeedsCapture))
-        {
-            _capture?.Dispose();
-            _capture = null;
-            return false;
-        }
-        if (_captureFailed) return false;
-        if (_capture is null)
-        {
-            _capture = new BackdropCapture(_gpu, () => { });
-            _capture.SetRegion(0, 0, _w, _h);
-            _capture.Focus = new RectangleF(0, 0, _w, _h);
-            _capture.Start(MonitorHandle);
-            _captured = false;
-            if (!_capture.IsRunning)
-            {
-                _captureFailed = true;
-                _capture.Dispose();
-                _capture = null;
-                return false;
-            }
-        }
-        if (_capture.TryUpdate()) _captured = true;
-        return _captured;
-    }
-
     public void Dispose()
     {
-        _capture?.Dispose();
         _shader?.Dispose();
         _surface?.Dispose();
         if (_hwnd != 0) User32.DestroyWindow(_hwnd);

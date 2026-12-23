@@ -14,17 +14,19 @@ internal static class ToolsPage
         var stats = p.S.Stats;
         var dl = p.S.Downloads;
         var cal = p.S.Calendar;
+        var weather = p.S.Weather;
 
-        p.Group("File Shelf", "Drag files onto the island to park them, then drag them out into any app. Files stay where they are; the shelf only remembers where.");
+        p.Group("File Shelf", "Drag files onto the island to park them, then drag them out into any app. Click the circle on a file, or Ctrl+click, to pick several. Pinned files stay when you clear the shelf. Files stay where they are; the shelf only remembers where.");
         p.Toggle("Enable the shelf", null, () => shelf.Enabled, v => shelf.Enabled = v);
         p.Toggle("Open when dragging files near the island", null, () => shelf.OpenOnDrag, v => shelf.OpenOnDrag = v);
         p.Stepper("Items kept", null, () => shelf.MaxItems, v => shelf.MaxItems = v, 4, 60);
         p.Toggle("Remove after dragging out", null, () => shelf.RemoveAfterDragOut, v => shelf.RemoveAfterDragOut = v);
         p.Preview("Try it", null, ("Open shelf", "shelf"));
 
-        p.Group("Clipboard History", "Text you copy is kept in memory so you can paste it again. Passwords copied from password managers are skipped.");
+        p.Group("Clipboard History", "What you copy is kept in memory so you can paste it again. Drag an item onto the shelf icon to keep it as a file. Passwords copied from password managers are skipped.");
         p.Toggle("Keep clipboard history", null, () => clip.Enabled, v => clip.Enabled = v);
         p.Stepper("Items kept", null, () => clip.MaxItems, v => clip.MaxItems = v, 5, 100).When(() => clip.Enabled);
+        p.Toggle("Keep copied images", "The last 10 images. They are never saved after Orb closes.", () => clip.Images, v => clip.Images = v).When(() => clip.Enabled);
         p.Toggle("Paste when you click an item", "Sends Ctrl+V to the app you were using.", () => clip.PasteOnClick, v => clip.PasteOnClick = v).When(() => clip.Enabled);
         p.Toggle("Remember history after restart", "Saved unencrypted in your Orb folder.", () => clip.PersistHistory, v => clip.PersistHistory = v).When(() => clip.Enabled);
         p.Preview("Try it", null, ("Open clipboard", "clipboard"));
@@ -37,6 +39,7 @@ internal static class ToolsPage
         p.Stepper("Short break", "Minutes", () => timer.ShortBreakMinutes, v => timer.ShortBreakMinutes = v, 1, 60);
         p.Stepper("Long break", "Minutes, after every fourth session", () => timer.LongBreakMinutes, v => timer.LongBreakMinutes = v, 1, 90);
         p.Toggle("Start the break automatically", null, () => timer.AutoStartBreak, v => timer.AutoStartBreak = v);
+        p.Toggle("Pause notifications during focus", "They wait in the notification history. Meeting alerts still show.", () => timer.QuietDuringFocus, v => timer.QuietDuringFocus = v);
         p.Toggle("Play a sound when time is up", null, () => timer.PlaySound, v => timer.PlaySound = v);
         p.Preview("Try it", null, ("Open timer", "timer"));
 
@@ -50,7 +53,12 @@ internal static class ToolsPage
         p.Group("Calendar Links", "https links, webcal links, or the path of an .ics file.");
         p.Block(new ListEditor(() => cal.Urls, p.Changer(), "No calendars added.", "Paste a calendar link"), "calendar links ics");
 
-        p.Group("Network and System", "To show speed, CPU or memory in the small pill, see Behavior > Idle Display.");
+        p.Group("Weather", "Off by default. When on, Orb sends the city to open-meteo.com to get the forecast. It never uses your location.");
+        p.Toggle("Show weather in the hover view", null, () => weather.Enabled, v => weather.Enabled = v);
+        p.TextInput("City", null, () => weather.City, v => weather.City = v).When(() => weather.Enabled);
+        p.Segmented("Temperature", null, () => weather.Fahrenheit, v => weather.Fahrenheit = v, (false, "°C"), (true, "°F")).When(() => weather.Enabled);
+
+        p.Group("Network and System", "To show speed, CPU, memory or GPU in the small pill, see Behavior > Idle Display.");
         p.Segmented("Units", null, () => stats.BitsPerSecond, v => stats.BitsPerSecond = v,
             (false, "Bytes (MB/s)"), (true, "Bits (Mb/s)"));
         p.Preview("Try it", null, ("Open stats", "stats"));

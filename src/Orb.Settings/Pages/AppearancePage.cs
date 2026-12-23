@@ -55,6 +55,12 @@ internal static class AppearancePage
             (MotionStyle.Snappy, "Snappy"),
             (MotionStyle.Reduced, "Reduced motion"),
         ]);
-        p.Slider("Animation speed", null, () => a.MotionSpeed, v => a.MotionSpeed = (float)v, 0.5, 2, 0.05, v => PageBuilder.Format(v, "×", 2));
+        p.Slider("Opening speed", "Higher is faster.", () => a.MotionSpeed, v =>
+        {
+            a.CloseSpeed ??= a.MotionSpeed;
+            a.MotionSpeed = (float)v;
+        }, 0.25, 3, 0.05, v => PageBuilder.Format(v, "×", 2));
+        p.Slider("Closing speed", "Higher is faster.", () => a.CloseSpeed ?? a.MotionSpeed, v => a.CloseSpeed = (float)v, 0.25, 3, 0.05, v => PageBuilder.Format(v, "×", 2));
+        p.Preview("Try it", null, ("Open and close", "motion"));
     });
 }

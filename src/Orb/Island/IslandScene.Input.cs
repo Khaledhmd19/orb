@@ -8,10 +8,11 @@ namespace Orb.Island;
 internal sealed partial class IslandScene
 {
     private HitRegion? _volumeHit;
+    private bool _swallowUp;
 
     public bool WantsHandCursor => (_hoverRegion?.Hand ?? false) || _dragRegion is not null;
 
-    public bool IsDragging => _dragRegion is not null || _qg is not null || _qSwiping;
+    public bool IsDragging => _dragRegion is not null || _clipDrag is not null || _qg is not null || _qSwiping;
 
     public bool QuickGesturing => _qg is not null || _qSwiping;
 
@@ -22,11 +23,13 @@ internal sealed partial class IslandScene
         if (hovered)
         {
             _hoverStart = now;
+            _pendingFrame = true;
         }
         else
         {
             _leaveTime = now;
             _hoverRegion = null;
+            _pendingFrame = true;
         }
     }
 
@@ -35,7 +38,7 @@ internal sealed partial class IslandScene
     private void HandleHoverTimers(DateTime now)
     {
         var b = _settings.Behavior;
-        if (_hovered && !_expanded && b.ExpandTrigger == ExpandTrigger.Hover && (CanExpand || _view == ViewKind.Rail && OverBubble) && (_view is not ViewKind.Idle || !SectionsOnHover || OverBubble) &&
+        if (_hovered && _mutedAt is null && !_expanded && b.ExpandTrigger == ExpandTrigger.Hover && (CanExpand || _view == ViewKind.Rail && OverBubble) && (_view is not ViewKind.Idle || !SectionsOnHover || OverBubble) &&
             (now - _hoverStart).TotalMilliseconds >= b.HoverDelayMs)
         {
             if (!OverBubble) Expand(now);
@@ -43,10 +46,10 @@ internal sealed partial class IslandScene
             else
             {
                 OpenPanel(Panel.Shelf, now);
-                _holdUntil = now;
+                _holdUntil = now.AddSeconds(0.7);
             }
         }
-        if (!_hovered && _expanded && _dragRegion is null && !_dropActive && now >= _holdUntil &&
+        if (!_hovered && _expanded && _dragRegion is null && _clipDrag is null && !_searching && !_dropActive && now >= _holdUntil &&
             (now - _leaveTime).TotalMilliseconds >= b.CollapseDelayMs)
         {
             _expanded = false;
@@ -93,22 +96,35 @@ internal sealed partial class IslandScene
         _expandFromBubble = false;
         _devicesOpen = false;
         _peekUntil = now;
-        _holdUntil = now.AddSeconds(5);
+        _openedAt = now;
+        _holdUntil = now.AddSeconds(_hovered ? 2 : 5);
     }
 
     public void MouseMove(float x, float y)
     {
-        x = _kit.MapX(x);
-        _cursor = new Vector2(x, y);
+        SetCursor(x, y);
+        x = _cursor.X;
         if (_qg is not null)
         {
             UpdateQuickGesture(x, y);
             return;
         }
+        if (_clipDrag is not null)
+        {
+            _pendingFrame = true;
+            return;
+        }
+        if (_clipCandidate is { } clip && Vector2.Distance(_dragOrigin, _cursor) > U(6f))
+        {
+            _clipCandidate = null;
+            _clipDrag = _settings.Shelf.Enabled ? clip : null;
+            _hoverRegion = null;
+            return;
+        }
         if (_dragCandidate is { } candidate && Vector2.Distance(_dragOrigin, _cursor) > U(6f))
         {
             _dragCandidate = null;
-            DragOutRequested?.Invoke(candidate);
+            DragOutRequested?.Invoke(_picked.Contains(candidate) ? PickedItems() : [candidate]);
             return;
         }
         if (_dragRegion is not null)
@@ -117,7 +133,35 @@ internal sealed partial class IslandScene
             return;
         }
         if (UpdateQuickSwipe(x)) return;
-        _hoverRegion = FindRegion(x, y);
+        SetHoverRegion(FindRegion(x, y));
+    }
+
+    private void SetCursor(float x, float y)
+    {
+        var inside = x >= 0 && y >= 0;
+        _cursor = new Vector2(_kit.MapX(x), y);
+        if (inside && _mutedAt is { } at && Vector2.Distance(at, _cursor) > U(14f)) _mutedAt = null;
+    }
+
+    public void TrackCursor(float x, float y)
+    {
+        if (IsDragging || _qSwipeStart is not null || _dragCandidate is not null || _clipCandidate is not null) return;
+        SetCursor(x, y);
+        x = _cursor.X;
+        SetHoverRegion(FindRegion(x, y));
+    }
+
+    private void SetHoverRegion(HitRegion? region)
+    {
+        if (_holdClearStart is not null && region?.Tag is not "holdclear")
+        {
+            _holdClearStart = null;
+            _swallowUp = true;
+            _pendingFrame = true;
+        }
+        if (region?.Bounds == _hoverRegion?.Bounds && Equals(region?.Tag, _hoverRegion?.Tag)) return;
+        _hoverRegion = region;
+        _pendingFrame = true;
     }
 
     private HitRegion? FindRegion(float x, float y)
@@ -140,8 +184,10 @@ internal sealed partial class IslandScene
     {
         if (button != MouseButton.Left) return;
         x = _kit.MapX(x);
+        _swallowUp = false;
         var region = FindRegion(x, y);
         _dragCandidate = region?.Tag as ShelfItem;
+        _clipCandidate = region?.Tag as ClipEntry;
         if (region?.Tag is QuickGesture quickGesture)
         {
             BeginQuickGesture(quickGesture, x, y);
@@ -168,6 +214,15 @@ internal sealed partial class IslandScene
     {
         x = _kit.MapX(x);
         _dragCandidate = null;
+        _clipCandidate = null;
+        if (_clipDrag is { } dropped && button == MouseButton.Left)
+        {
+            _clipDrag = null;
+            _press.SetTarget(1f, Motion.Press);
+            _pendingFrame = true;
+            if (OverShelfTarget(x, y)) SendToShelf(dropped);
+            return;
+        }
         if (button == MouseButton.Right)
         {
             if (FindRegion(x, y)?.Tag is ShelfItem shelfItem) ShelfStore.Reveal(shelfItem);
@@ -181,9 +236,10 @@ internal sealed partial class IslandScene
         }
 
         _press.SetTarget(1f, Motion.Press);
-        if (_holdClearStart is not null)
+        if (_holdClearStart is not null || _swallowUp)
         {
             _holdClearStart = null;
+            _swallowUp = false;
             return;
         }
         if (_qg is not null)
@@ -214,10 +270,12 @@ internal sealed partial class IslandScene
 
         if (_view == ViewKind.Notification)
         {
-            if (_notice is not null)
+            if (_notice is { } notice)
             {
-                ActivateNotice?.Invoke(_notice);
-                _notice.Until = now;
+                DismissNotice();
+                if (notice.Entry is { } entry) History.Remove(entry);
+                if (notice.Click is { } open) open();
+                else ActivateNotice?.Invoke(notice);
             }
             return;
         }
@@ -265,7 +323,7 @@ internal sealed partial class IslandScene
 
     public void Wheel(int delta)
     {
-        if (_view is ViewKind.Quick or ViewKind.Shelf or ViewKind.Clipboard)
+        if (_view is ViewKind.Quick or ViewKind.Shelf or ViewKind.Clipboard or ViewKind.Notices or ViewKind.Mixer)
         {
             HandleWheelPanel(delta);
             return;

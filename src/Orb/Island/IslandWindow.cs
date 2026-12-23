@@ -36,6 +36,8 @@ internal sealed unsafe class IslandWindow : IDisposable
     public event Action<uint>? TrayEvent;
     public event Action? TaskbarCreated;
     public event Action<uint, nint, nint>? SystemMessage;
+    public event Action<char>? Character;
+    public event Action? FocusLost;
 
     public bool CursorIsHand { get; set; }
 
@@ -96,6 +98,12 @@ internal sealed unsafe class IslandWindow : IDisposable
             User32.SetWindowLongPtr(Handle, User32.GWL_EXSTYLE, (nint)ex);
             if (value) _trackingLeave = false;
         }
+    }
+
+    public void TakeFocus()
+    {
+        User32.SetForegroundWindow(Handle);
+        User32.SetFocus(Handle);
     }
 
     public void PostWake() => User32.PostMessage(Handle, WakeMessage, 0, 0);
@@ -174,6 +182,12 @@ internal sealed unsafe class IslandWindow : IDisposable
                 return 0;
             case TrayMessage:
                 TrayEvent?.Invoke((uint)Bits.LoWord(lParam));
+                return 0;
+            case WM.CHAR:
+                Character?.Invoke((char)wParam);
+                return 0;
+            case WM.KILLFOCUS:
+                FocusLost?.Invoke();
                 return 0;
             case WM.CLOSE:
                 return 0;

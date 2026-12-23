@@ -127,7 +127,9 @@ public static class WM
     public const uint SETCURSOR = 0x0020;
     public const uint MOUSEACTIVATE = 0x0021;
     public const uint NCHITTEST = 0x0084;
+    public const uint KILLFOCUS = 0x0008;
     public const uint KEYDOWN = 0x0100;
+    public const uint CHAR = 0x0102;
     public const uint COMMAND = 0x0111;
     public const uint TIMER = 0x0113;
     public const uint MOUSEMOVE = 0x0200;
@@ -300,6 +302,9 @@ public static unsafe partial class User32
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool SetForegroundWindow(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    public static partial nint SetFocus(nint hwnd);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

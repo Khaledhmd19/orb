@@ -15,9 +15,9 @@ internal static class NotificationsPage
         p.Toggle("Stay quiet in fullscreen", null, () => n.QuietInFullscreen, v => n.QuietInFullscreen = v);
         p.Toggle("Do not disturb", "Hides island notifications until you turn this off.", () => n.DoNotDisturb, v => n.DoNotDisturb = v);
         p.Toggle("Replace Windows banners", "Stops the Windows pop-ups so only the island shows them. Notifications still reach the Action Center, and Orb restores the banners when it quits.", () => n.SuppressWindowsBanners, v => n.SuppressWindowsBanners = v);
-        p.Preview("Try it", null, ("Notification", "notification"));
+        p.Preview("Try it", null, ("Notification", "notification"), ("Open history", "notices"));
 
-        p.Group("Muted Apps", "Notifications from these apps never appear in the island.");
-        p.Block(new ListEditor(() => n.MutedApps, p.Changer(), "No muted apps.", "App name"), "muted apps notifications");
+        p.Group("Rules for Apps", "Use the app name shown on its notifications. You can also mute an app from the notification history. The history is only kept until Orb closes.");
+        p.Block(new RuleEditor(n, p.Changer()), "app rules muted apps mute hide text effect notifications");
     });
 }

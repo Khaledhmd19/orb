@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Orb.Core;
 
 public enum AccentSource
@@ -55,6 +57,18 @@ public enum MonitorMode
     Specific,
 }
 
+public enum IslandPlacement
+{
+    TopLeft,
+    TopCenter,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
 public enum ExpandTrigger
 {
     Hover,
@@ -110,7 +124,7 @@ public sealed class UpdateSettings
 
 public sealed class OrbSettings
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     public int Version { get; set; } = CurrentVersion;
     public AppLanguage Language { get; set; } = AppLanguage.System;
@@ -131,6 +145,7 @@ public sealed class OrbSettings
     public EffectSettings Effects { get; set; } = new();
     public AdvancedSettings Advanced { get; set; } = new();
     public UpdateSettings Updates { get; set; } = new();
+    public WeatherSettings Weather { get; set; } = new();
 
     public ThemeSpec ResolveTheme() =>
         string.Equals(Appearance.Theme, "custom", StringComparison.OrdinalIgnoreCase) && Appearance.CustomTheme is not null
@@ -152,6 +167,7 @@ public sealed class AppearanceSettings
     public string FontFamily { get; set; } = "Segoe UI Variable Display";
     public MotionStyle Motion { get; set; } = MotionStyle.Apple;
     public float MotionSpeed { get; set; } = 1f;
+    public float? CloseSpeed { get; set; }
 }
 
 public sealed class BehaviorSettings
@@ -162,7 +178,10 @@ public sealed class BehaviorSettings
     public HoverView HoverView { get; set; } = HoverView.Overview;
     public MonitorMode Monitor { get; set; } = MonitorMode.Primary;
     public string? MonitorDevice { get; set; }
+    public IslandPlacement Placement { get; set; } = IslandPlacement.TopCenter;
     public float TopOffset { get; set; } = 8f;
+    public float SideOffset { get; set; } = 12f;
+    public float VerticalOffset { get; set; }
     public float HorizontalOffset { get; set; }
     public bool AttachedToEdge { get; set; }
     public ExpandTrigger ExpandTrigger { get; set; } = ExpandTrigger.Hover;
@@ -174,6 +193,23 @@ public sealed class BehaviorSettings
     public bool HideOnMaximizedTitleBar { get; set; }
     public List<string> HideWhenForeground { get; set; } = [];
     public bool StartWithWindows { get; set; } = true;
+    public bool ShowPrivacyDots { get; set; } = true;
+
+    [JsonIgnore]
+    public bool IsSide => Placement is IslandPlacement.Left or IslandPlacement.Right;
+
+    [JsonIgnore]
+    public bool IsBottom => Placement is IslandPlacement.BottomLeft or IslandPlacement.BottomCenter or IslandPlacement.BottomRight;
+
+    [JsonIgnore]
+    public bool IsCenter => Placement is IslandPlacement.TopCenter or IslandPlacement.BottomCenter;
+}
+
+public sealed class WeatherSettings
+{
+    public bool Enabled { get; set; }
+    public string City { get; set; } = "";
+    public bool Fahrenheit { get; set; }
 }
 
 public sealed class MediaSettings
@@ -191,6 +227,8 @@ public sealed class MediaSettings
     public bool VlcEnabled { get; set; }
     public int VlcPort { get; set; } = 8080;
     public string VlcPassword { get; set; } = "";
+    public bool Lyrics { get; set; }
+    public bool LyricsInCompact { get; set; } = true;
 }
 
 public sealed class OsdSettings
@@ -205,15 +243,43 @@ public sealed class OsdSettings
     public int VolumeStep { get; set; } = 2;
 }
 
+public enum NotificationMode
+{
+    Show,
+    HideText,
+    Mute,
+}
+
+public sealed class NotificationRule
+{
+    public string App { get; set; } = "";
+    public NotificationMode Mode { get; set; } = NotificationMode.Show;
+    public EffectStyle? Effect { get; set; }
+    public bool NoEffect { get; set; }
+}
+
 public sealed class NotificationSettings
 {
     public bool Enabled { get; set; } = true;
     public bool ShowBody { get; set; } = true;
     public int DurationMs { get; set; } = 4500;
-    public List<string> MutedApps { get; set; } = [];
+    public List<NotificationRule> AppRules { get; set; } = [];
     public bool QuietInFullscreen { get; set; } = true;
     public bool SuppressWindowsBanners { get; set; } = true;
     public bool DoNotDisturb { get; set; }
+
+    public NotificationRule? RuleFor(string app) => AppRules.Find(r => string.Equals(r.App, app, StringComparison.OrdinalIgnoreCase));
+
+    public void Mute(string app)
+    {
+        var rule = RuleFor(app);
+        if (rule is null)
+        {
+            rule = new NotificationRule { App = app };
+            AppRules.Add(rule);
+        }
+        rule.Mode = NotificationMode.Mute;
+    }
 }
 
 public sealed class LiveActivitySettings
@@ -297,6 +363,7 @@ public sealed class ClipboardSettings
     public int MaxItems { get; set; } = 25;
     public bool PasteOnClick { get; set; } = true;
     public bool PersistHistory { get; set; }
+    public bool Images { get; set; } = true;
     public List<string> IgnoredApps { get; set; } = [];
 }
 
@@ -317,6 +384,7 @@ public sealed class TimerSettings
     public int LongBreakMinutes { get; set; } = 15;
     public bool AutoStartBreak { get; set; } = true;
     public bool PlaySound { get; set; } = true;
+    public bool QuietDuringFocus { get; set; } = true;
     public List<int> Presets { get; set; } = [1, 5, 10, 15, 30, 60];
 }
 
@@ -378,5 +446,13 @@ public sealed class EffectSettings
     {
         var style = For(id).Style ?? Style;
         return style == EffectStyle.Auto ? EffectEvents.Get(id)?.Style ?? EffectStyle.Halo : style;
+    }
+
+    public bool HasOverrides => Events.Any(e => e.Value is { Enabled: true, Style: { } style } && style != Style);
+
+    public void UseEverywhere(EffectStyle style)
+    {
+        Style = style;
+        foreach (var e in Events.Values) e.Style = null;
     }
 }

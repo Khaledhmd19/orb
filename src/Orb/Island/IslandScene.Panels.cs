@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Globalization;
 using System.Numerics;
+using Orb.Animation;
 using Orb.Core;
 using Orb.Rendering;
 using Orb.Services;
@@ -19,6 +20,7 @@ internal sealed partial class IslandScene
 
     private Panel _panel;
     private DateTime _holdUntil;
+    private DateTime _openedAt;
     private bool _dropActive;
     private int _dropCount;
     private int _shelfPage;
@@ -40,7 +42,7 @@ internal sealed partial class IslandScene
     public CalendarService? Calendar { get; set; }
     public Func<string, bool?>? QuickState { get; set; }
     public Action<string>? RunAction { get; set; }
-    public Action<ShelfItem>? DragOutRequested { get; set; }
+    public Action<IReadOnlyList<ShelfItem>>? DragOutRequested { get; set; }
     public Action<Notice>? ActivateNotice { get; set; }
     public Action<Activity>? ActivateActivity { get; set; }
     public Action<string, OrbColor?>? Effect { get; set; }
@@ -52,7 +54,7 @@ internal sealed partial class IslandScene
 
     public OrbColor CurrentAccent => _accent;
 
-    public System.Drawing.RectangleF IslandShape => new(ShapeRect.X, ShapeRect.Y, ShapeRect.Width, ShapeRect.Height);
+    public RectangleF IslandShape => _kit.Map(ShapeRect);
 
     public bool WantsStats => _view == ViewKind.Idle && (IdleShows(IdleContent.NetworkSpeed) || IdleShows(IdleContent.System)) || _view is ViewKind.Stats or ViewKind.Quick;
 
@@ -68,18 +70,26 @@ internal sealed partial class IslandScene
         {
             _panel = Panel.None;
             _expanded = false;
+            EndSearch();
             return;
         }
         if (panel == Panel.Shelf && !_settings.Shelf.Enabled) return;
         if (panel == Panel.Clipboard && !_settings.Clipboard.Enabled) return;
         if (panel == Panel.Quick && !_settings.QuickActions.Enabled) return;
+        if (panel == Panel.Notices) DropNotices(n => n.Entry is not null);
         _panel = panel;
         _expanded = true;
         _devicesOpen = false;
         _peekUntil = now;
-        _holdUntil = now.AddSeconds(5);
+        _openedAt = now;
+        _holdUntil = now.AddSeconds(_hovered ? 2 : 5);
         _clipScroll = 0;
         _shelfPage = 0;
+        _noticeScroll = 0;
+        _mixerScroll = 0;
+        _nextMixer = now;
+        _picked.Clear();
+        if (panel != Panel.Clipboard) EndSearch();
     }
 
     public void TogglePanel(Panel panel, DateTime now)
@@ -133,16 +143,25 @@ internal sealed partial class IslandScene
     public void StartTimer(TimerKind kind, TimeSpan total, string label)
     {
         var now = DateTime.UtcNow;
+        _timerExtended = false;
+        if (kind != TimerKind.Focus || !_timer.Active) _focusMissed = 0;
         _timer.Start(kind, total, label, now);
         _lastTimerSecond = -1;
         SyncTimerActivity(now);
+        if (FocusQuiet) DropNotices(n => n.Entry is not null);
         _pendingFrame = true;
     }
 
     public void StopTimer()
     {
+        var focus = _timer is { Active: true, Kind: TimerKind.Focus };
         _timer.Stop();
         RemoveActivity(TimerActivityId);
+        if (focus && _focusMissed > 0)
+        {
+            PostNotice(new Notice { App = L.T("Timer"), Title = MissedText(), DurationMs = 5500, Color = TimerColor, Click = OpenHistory });
+            _focusMissed = 0;
+        }
         _pendingFrame = true;
     }
 
@@ -206,6 +225,8 @@ internal sealed partial class IslandScene
     {
         if (!_timer.Active) return;
         var kind = _timer.Kind;
+        var total = _timer.Total;
+        var label = _timer.Label;
         if (_timer.Tick(now))
         {
             RemoveActivity(TimerActivityId);
@@ -215,18 +236,29 @@ internal sealed partial class IslandScene
                 TimerKind.ShortBreak or TimerKind.LongBreak => "Break is over",
                 _ => "Timer finished",
             };
-            PostNotice(new Notice { App = L.T("Timer"), Title = L.T(title), Body = _timer.Label, DurationMs = 5500, Color = new OrbColor(1f, 0.62f, 0.04f) });
+            var missed = kind == TimerKind.Focus && _focusMissed > 0;
+            var notice = new Notice { App = L.T("Timer"), Title = L.T(title), Body = missed ? MissedText() : label, DurationMs = 12000, Color = TimerColor, Click = missed ? OpenHistory : null };
+            if (kind is TimerKind.ShortBreak or TimerKind.LongBreak) notice.Actions.Add((L.T("Start focus"), StartFocus));
+            notice.Actions.Add((L.T("+5 min"), () =>
+            {
+                StartTimer(kind, TimeSpan.FromMinutes(5), label);
+                _timerExtended = true;
+            }));
+            if (kind is TimerKind.Countdown or TimerKind.Focus) notice.Actions.Add((L.T("Restart"), () => StartTimer(kind, total, label)));
+            PostNotice(notice);
+            _focusMissed = 0;
+            var counted = kind == TimerKind.Focus && !_timerExtended;
             Effect?.Invoke("timer", null);
             TimerFinished?.Invoke(kind);
             if (_settings.Timers.AutoStartBreak && kind == TimerKind.Focus)
             {
-                _timer.FocusDone++;
+                if (counted) _timer.FocusDone++;
                 var longBreak = _timer.FocusDone % 4 == 0;
                 StartTimer(longBreak ? TimerKind.LongBreak : TimerKind.ShortBreak,
                     TimeSpan.FromMinutes(Math.Max(1, longBreak ? _settings.Timers.LongBreakMinutes : _settings.Timers.ShortBreakMinutes)),
                     L.T(longBreak ? "Long break" : "Break"));
             }
-            else if (kind == TimerKind.Focus)
+            else if (counted)
             {
                 _timer.FocusDone++;
             }
@@ -234,6 +266,10 @@ internal sealed partial class IslandScene
         }
         SyncTimerActivity(now);
     }
+
+    private static readonly OrbColor TimerColor = new(1f, 0.62f, 0.04f);
+
+    private string MissedText() => L.N(_focusMissed, "{0} notification while you focused", "{0} notifications while you focused");
 
     private bool IsHover(RectangleF r) => _hoverRegion is not null && _hoverRegion.Bounds == _kit.Logical(r);
 
@@ -276,7 +312,10 @@ internal sealed partial class IslandScene
         }
     }
 
-    public const float RailH = 52f;
+    public const float RailH = 60f;
+    private const float ShortcutH = 34f;
+    private const float ShortcutTallH = 48f;
+    private const float ShortcutPad = 16f;
 
     private SizeF PanelSize(ViewKind kind)
     {
@@ -287,17 +326,18 @@ internal sealed partial class IslandScene
     private bool HasRail(ViewKind kind) => kind switch
     {
         ViewKind.MediaExpanded or ViewKind.Glance => _settings.Behavior.HoverView != HoverView.Overview,
-        ViewKind.Quick or ViewKind.Shelf or ViewKind.Clipboard or ViewKind.Timer or ViewKind.Calendar or ViewKind.Stats or ViewKind.Rail => true,
+        ViewKind.Quick or ViewKind.Shelf or ViewKind.Clipboard or ViewKind.Timer or ViewKind.Calendar or ViewKind.Stats or ViewKind.Notices or ViewKind.Mixer or ViewKind.Rail => true,
         _ => false,
     };
 
     private static int RailIndex(ViewKind kind) => kind switch
     {
         ViewKind.MediaExpanded or ViewKind.Glance => 0,
-        ViewKind.Quick or ViewKind.Calendar or ViewKind.Stats => 1,
+        ViewKind.Quick or ViewKind.Calendar or ViewKind.Stats or ViewKind.Mixer => 1,
         ViewKind.Shelf => 2,
         ViewKind.Clipboard => 3,
         ViewKind.Timer => 4,
+        ViewKind.Notices => 5,
         _ => -1,
     };
 
@@ -310,6 +350,8 @@ internal sealed partial class IslandScene
         ViewKind.Timer => 4,
         ViewKind.Calendar => 5,
         ViewKind.Stats => 6,
+        ViewKind.Mixer => 7,
+        ViewKind.Notices => 8,
         _ => -1,
     };
 
@@ -320,21 +362,42 @@ internal sealed partial class IslandScene
         if (_settings.Shelf.Enabled) items.Add((2, "\uE8B7"));
         if (_settings.Clipboard.Enabled) items.Add((3, "\uE77F"));
         items.Add((4, "\uE916"));
+        if (_settings.Notifications.Enabled || History.Items.Count > 0) items.Add((5, "\uEA8F"));
         return items;
     }
 
     private int RailSlot(ViewKind kind) => RailItems().FindIndex(i => i.Index == RailIndex(kind));
 
-    private void DrawSectionIcons(float right, float y)
+    private static string RailName(int index) => L.T(index switch
+    {
+        1 => "Actions",
+        2 => "Shelf",
+        3 => "Clipboard",
+        4 => "Timer",
+        5 => "Alerts",
+        _ => "",
+    });
+
+    private bool RailDot(int index) => index == 2 && (Shelf?.Items.Count ?? 0) > 0 || index == 5 && History.Unseen > 0;
+
+    private void DrawShortcuts(RectangleF r, float pad, bool labels)
     {
         var items = RailItems().Where(i => i.Index > 0).ToList();
-        var step = U(27f);
+        var gap = U(8f);
+        var height = U(labels ? ShortcutTallH : ShortcutH);
+        var width = (r.Width - pad * 2f - gap * (items.Count - 1)) / items.Count;
+        var top = r.Bottom - U(ShortcutPad) - height;
         for (var i = 0; i < items.Count; i++)
         {
             var (index, glyph) = items[i];
-            var c = new Vector2(right - (items.Count - 1 - i) * step, y);
-            GlyphButton(c, U(13f), glyph, () => OpenRailItem(index));
-            if (index == 2 && (Shelf?.Items.Count ?? 0) > 0) _kit.Circle(c + new Vector2(U(8f), -U(7f)), U(2.6f), Accent);
+            var tile = new RectangleF(r.X + pad + i * (width + gap), top, width, height);
+            var hover = IsHover(tile);
+            _kit.Fill(tile, U(labels ? 14f : 12f), hover ? Ctl.WithA(MathF.Min(1f, Ctl.A * 1.8f)) : Ctl.WithA(Ctl.A * 0.7f));
+            var c = new Vector2(tile.X + tile.Width / 2f, labels ? tile.Y + U(17f) : tile.Y + tile.Height / 2f);
+            _kit.Glyph(glyph, c, U(15f), hover ? Fg : Fg2);
+            if (labels) _kit.Text(RailName(index), c.X, tile.Y + U(28f), U(10.5f), FontWeight.Medium, hover ? Fg : Fg2, TextAlign.Center);
+            if (RailDot(index)) _kit.Circle(c + new Vector2(U(10f), -U(7f)), U(3f), Accent);
+            AddHit(tile, () => OpenRailItem(index));
         }
     }
 
@@ -358,6 +421,9 @@ internal sealed partial class IslandScene
             case 4:
                 OpenPanel(Panel.Timer, now);
                 break;
+            case 5:
+                OpenPanel(Panel.Notices, now);
+                break;
         }
     }
 
@@ -365,13 +431,13 @@ internal sealed partial class IslandScene
     {
         var items = RailItems();
         var n = items.Count;
-        var itemW = U(56f);
+        var itemW = U(n > 5 ? 48f : 56f);
         var itemH = U(40f);
-        var gap = U(8f);
+        var gap = U(n > 5 ? 5f : 8f);
         var pad = U(4f);
         var totalW = n * itemW + (n - 1) * gap + pad * 2f;
         var x0 = shape.X + (shape.Width - totalW) / 2f;
-        var y0 = shape.Bottom - U(RailH) + U(2f);
+        var y0 = shape.Bottom - U(RailH) + U(6f);
         var box = new RectangleF(x0, y0, totalW, itemH + pad * 2f);
         _kit.Fill(box, box.Height / 2.2f, Ctl.WithA(Ctl.A * 0.6f));
         var pitch = itemW + gap;
@@ -387,9 +453,14 @@ internal sealed partial class IslandScene
             var active = showPill && index == RailIndex(_view);
             var hover = live && IsHover(item);
             if (hover && !active) _kit.Fill(item, U(18f), Fg.WithA(0.08f));
+            if (index == 2)
+            {
+                _railShelf = item;
+                if (_clipDrag is not null) _kit.Fill(item, U(18f), Accent.WithA(OverShelfTarget(_cursor.X, _cursor.Y) ? 0.75f : 0.3f));
+            }
             var c = new Vector2(item.X + item.Width / 2f, item.Y + item.Height / 2f);
             _kit.Glyph(glyph, c, U(18f), active || hover ? Fg : Fg2);
-            if (index == 2 && (Shelf?.Items.Count ?? 0) > 0) _kit.Circle(new Vector2(item.Right - U(15f), item.Y + U(9f)), U(3.6f), Accent);
+            if (RailDot(index)) _kit.Circle(new Vector2(item.Right - U(15f), item.Y + U(9f)), U(3.6f), Accent);
             if (live)
             {
                 AddHit(item, () => OpenRailItem(index));
@@ -417,6 +488,10 @@ internal sealed partial class IslandScene
                 var rows = Math.Clamp(Calendar?.Upcoming().Count ?? 0, 1, CalendarRows);
                 return new SizeF(w, 58f + rows * 42f + 12f);
             }
+            case ViewKind.Notices:
+                return new SizeF(w, 46f + Math.Clamp(NoticeList().Count, History.Items.Count == 0 ? 1 : 2, NoticeRows) * NoticeRowH + 12f);
+            case ViewKind.Mixer:
+                return new SizeF(w, 46f + Math.Clamp(_audio.Apps.Count, 1, MixerRows) * MixerRowH + 8f);
             case ViewKind.Clipboard:
             {
                 var rows = Math.Clamp(Clipboard?.Items.Count ?? 0, 1, ClipRows);
@@ -434,6 +509,8 @@ internal sealed partial class IslandScene
         Panel.Stats => ViewKind.Stats,
         Panel.Clipboard => ViewKind.Clipboard,
         Panel.Calendar => ViewKind.Calendar,
+        Panel.Notices => ViewKind.Notices,
+        Panel.Mixer => ViewKind.Mixer,
         _ => ViewKind.None,
     };
 
@@ -471,24 +548,29 @@ internal sealed partial class IslandScene
     private bool UndoActive => _undoItems.Count > 0 && DateTime.UtcNow < _undoUntil;
 
     private bool ShelfSatelliteVisible() =>
-        _settings.Shelf.Enabled && (Shelf?.Items.Count ?? 0) > 0 && _view is ViewKind.Idle or ViewKind.Rail or ViewKind.MediaCompact && !_bubbleIsActivity;
+        _settings.Shelf.Enabled && (Shelf?.Items.Count ?? 0) > 0 && _view is ViewKind.Idle or ViewKind.Rail or ViewKind.MediaCompact or ViewKind.MediaPeek or ViewKind.ActivityCompact or ViewKind.Glance or ViewKind.MediaExpanded && !_bubbleIsActivity;
 
     public void RemoveWithUndo(ShelfItem item)
     {
-        if (Shelf is null) return;
-        var index = Shelf.Remove(item);
-        if (index < 0) return;
+        RemoveWithUndo([item]);
+    }
+
+    private void RemoveWithUndo(IReadOnlyCollection<ShelfItem> items)
+    {
+        if (Shelf?.Remove(items) is not { Count: > 0 } removed) return;
+        _picked.Clear();
         _undoItems.Clear();
-        _undoItems.Add((item, index));
-        _undoText = L.F("Removed {0}", item.Name);
+        _undoItems.AddRange(removed);
+        _undoText = removed.Count == 1 ? L.F("Removed {0}", removed[0].Item.Name) : L.N(removed.Count, "Removed {0} file", "Removed {0} files");
         _undoUntil = DateTime.UtcNow.AddSeconds(5);
         _pendingFrame = true;
     }
 
     public void ClearWithUndo()
     {
-        if (Shelf is null || Shelf.Items.Count == 0) return;
-        var all = Shelf.Items.Select((item, index) => (item, index)).ToList();
+        if (Shelf is null || Shelf.Items.All(i => i.Pinned)) return;
+        var all = Shelf.Items.Select((item, index) => (item, index)).Where(x => !x.item.Pinned).ToList();
+        _picked.Clear();
         Shelf.Clear();
         _undoItems.Clear();
         _undoItems.AddRange(all);
@@ -516,6 +598,7 @@ internal sealed partial class IslandScene
         if (_holdClearStart is { } start && (now - start).TotalMilliseconds >= HoldClearMs)
         {
             _holdClearStart = null;
+            _swallowUp = true;
             ClearWithUndo();
         }
     }
@@ -551,7 +634,9 @@ internal sealed partial class IslandScene
     private void DrawShelf(RectangleF r)
     {
         var items = Shelf?.Items ?? [];
-        PanelHeader(r, L.T("Shelf"), items.Count > 0 ? $"{items.Count}" : null);
+        _picked.RemoveWhere(p => !items.Contains(p));
+        var noted = _shelfNoteUntil > DateTime.UtcNow;
+        PanelHeader(r, L.T("Shelf"), noted ? _shelfNote : _picked.Count > 0 ? L.F("{0} selected", _picked.Count) : items.Count > 0 ? $"{items.Count}" : null);
         var pad = U(16f);
         var area = new RectangleF(r.X + pad, r.Y + U(46f), r.Width - pad * 2f, r.Height - U(46f) - U(12f));
         if (UndoActive)
@@ -566,7 +651,7 @@ internal sealed partial class IslandScene
         }
         else if (items.Count > 0 && !_dropActive)
         {
-            HoldClear(new RectangleF(r.Right - pad - U(116f), r.Y + U(11f), U(112f), U(26f)));
+            DrawShelfTools(r, pad, items, noted);
         }
 
         if (_dropActive)
@@ -600,10 +685,11 @@ internal sealed partial class IslandScene
             if (index >= items.Count) break;
             var item = items[index];
             var rect = new RectangleF(area.X + i * (tileW + gap), area.Y, tileW, tileH);
-            var openRect = new RectangleF(rect.X, rect.Y, rect.Width, U(80f));
-            var hover = IsHover(openRect) || _hoverRegion?.Tag is ShelfActionTag hovered && hovered.Item == item;
+            var hover = _hoverRegion?.Tag is ShelfItem over && over == item || _hoverRegion?.Tag is ShelfActionTag hovered && hovered.Item == item;
             var exists = item.Exists;
-            if (hover) _kit.Fill(rect, U(14f), Ctl.WithA(Ctl.A * 0.7f));
+            var picked = _picked.Contains(item);
+            if (picked) _kit.Fill(rect, U(14f), Accent.WithA(0.26f));
+            else if (hover) _kit.Fill(rect, U(14f), Ctl.WithA(Ctl.A * 0.7f));
             var thumbSize = U(52f);
             var thumb = new RectangleF(rect.X + (rect.Width - thumbSize) / 2f, rect.Y + U(8f), thumbSize, thumbSize);
             var bitmap = ThumbBitmap(item.Path);
@@ -614,19 +700,25 @@ internal sealed partial class IslandScene
                 _kit.Glyph("\uE8A5", new Vector2(thumb.X + thumb.Width / 2f, thumb.Y + thumb.Height / 2f), U(22f), Fg2);
             }
             _kit.Text(FitName(item.Name, rect.Width - U(8), U(10.5f)), rect.X + rect.Width / 2f, rect.Y + U(65f), U(10.5f), FontWeight.Medium, exists ? Fg : Fg2.WithA(0.5f), TextAlign.Center);
-            AddHit(openRect, () => ShelfStore.Open(item), tag: item);
+            AddHit(rect, () =>
+            {
+                if (_picked.Count > 0 || PickKeyDown?.Invoke() == true) TogglePicked(item);
+                else ShelfStore.Open(item);
+            }, tag: item);
+            DrawShelfMarks(rect, item, hover, picked);
             if (hover)
             {
-                var cx = rect.X + rect.Width / 2f;
-                var y = rect.Y + U(92f);
-                var reveal = new RectangleF(cx - U(44f), y, U(42f), U(22f));
-                var remove = new RectangleF(cx + U(2f), y, U(42f), U(22f));
+                var inset = U(6f);
+                var y = rect.Y + U(85f);
+                var actionW = (rect.Width - inset * 2f - U(4f)) / 2f;
+                var reveal = new RectangleF(rect.X + inset, y, actionW, U(25f));
+                var remove = new RectangleF(reveal.Right + U(4f), y, actionW, U(25f));
                 var revealHover = IsHover(reveal);
                 var removeHover = IsHover(remove);
-                _kit.Fill(reveal, U(11f), revealHover ? Fg.WithA(0.22f) : Fg.WithA(0.12f));
-                _kit.Glyph("\uED25", new Vector2(reveal.X + reveal.Width / 2f, reveal.Y + reveal.Height / 2f), U(11f), Fg);
-                _kit.Fill(remove, U(11f), removeHover ? new Color4(1f, 0.37f, 0.34f, 0.9f) : Fg.WithA(0.12f));
-                _kit.Glyph("\uE74D", new Vector2(remove.X + remove.Width / 2f, remove.Y + remove.Height / 2f), U(11f), Fg);
+                _kit.Fill(reveal, U(9f), revealHover ? Fg.WithA(0.22f) : Fg.WithA(0.12f));
+                _kit.Glyph("\uED25", new Vector2(reveal.X + reveal.Width / 2f, reveal.Y + reveal.Height / 2f), U(13f), Fg);
+                _kit.Fill(remove, U(9f), removeHover ? new Color4(1f, 0.37f, 0.34f, 0.9f) : Fg.WithA(0.12f));
+                _kit.Glyph("\uE74D", new Vector2(remove.X + remove.Width / 2f, remove.Y + remove.Height / 2f), U(13f), Fg);
                 var tag = new ShelfActionTag(item);
                 AddHit(reveal, () => ShelfStore.Reveal(item), tag: tag);
                 AddHit(remove, () => RemoveWithUndo(item), tag: tag);
@@ -652,16 +744,25 @@ internal sealed partial class IslandScene
     private void DrawClipboard(RectangleF r)
     {
         var items = Clipboard?.Items ?? [];
-        PanelHeader(r, L.T("Clipboard"), items.Count > 0 ? $"{items.Count}" : null);
         var pad = U(14f);
-        if (items.Count > 0)
+        if (_searching)
         {
-            Chip(new RectangleF(r.Right - pad - U(110), r.Y + U(11), U(56), U(24)), L.T("Clear"), () => Clipboard?.Clear());
+            DrawSearch(new RectangleF(r.X + pad, r.Y + U(9f), r.Width - pad * 2f, U(30f)));
+            items = Found(items);
+        }
+        else
+        {
+            PanelHeader(r, L.T("Clipboard"), items.Count > 0 ? $"{items.Count}" : null);
+            if (items.Count > 0)
+            {
+                Chip(new RectangleF(r.Right - pad - U(56), r.Y + U(11), U(56), U(24)), L.T("Clear"), () => Clipboard?.Clear());
+                GlyphButton(new Vector2(r.Right - pad - U(76), r.Y + U(23)), U(14f), "\uE721", BeginSearch, Fg);
+            }
         }
         if (items.Count == 0)
         {
             var area = new RectangleF(r.X + pad, r.Y + U(46f), r.Width - pad * 2f, U(36f));
-            _kit.Text(L.T(_settings.Clipboard.Enabled ? "Copied text will show up here" : "Clipboard history is off"), area.X + area.Width / 2f, area.Y + U(8f), U(13f), FontWeight.Medium, Fg2, TextAlign.Center);
+            _kit.Text(L.T(_searching ? "No matches" : _settings.Clipboard.Enabled ? "What you copy will show up here" : "Clipboard history is off"), area.X + area.Width / 2f, area.Y + U(8f), U(13f), FontWeight.Medium, Fg2, TextAlign.Center);
             return;
         }
         _clipScroll = Math.Clamp(_clipScroll, 0, Math.Max(0, items.Count - ClipRows));
@@ -672,22 +773,28 @@ internal sealed partial class IslandScene
             var row = new RectangleF(r.X + pad, y, r.Width - pad * 2f, U(34f));
             var hover = IsHover(row) || _hoverRegion is not null && row.Contains(_cursor.X, _cursor.Y);
             if (hover) _kit.Fill(row, U(11f), Ctl);
-            var textRight = row.Right - (hover ? U(62f) : U(12f));
+            var textRight = row.Right - (hover ? U(_settings.Shelf.Enabled ? 88f : 62f) : U(12f));
             if (entry.Pinned) _kit.Glyph("", new Vector2(row.X + U(16), row.Y + row.Height / 2f), U(11f), Accent);
             var x = row.X + (entry.Pinned ? U(30f) : U(14f));
+            if (ClipBitmap(entry) is { } picture)
+            {
+                _kit.Image(picture, new RectangleF(x, row.Y + U(3f), U(46f), row.Height - U(6f)), U(6f));
+                x += U(56f);
+            }
             _kit.TextClipped(entry.Preview, new RectangleF(x, row.Y, textRight - x, row.Height), U(13f), FontWeight.Regular, Fg, 0, U(12));
             var paste = _settings.Clipboard.PasteOnClick;
             AddHit(row, () =>
             {
-                Clipboard?.Use(entry, paste);
                 OpenPanel(Panel.None, DateTime.UtcNow);
-            });
+                Clipboard?.Use(entry, paste);
+            }, tag: entry);
             if (hover)
             {
                 var pin = new Vector2(row.Right - U(44), row.Y + row.Height / 2f);
                 var del = new Vector2(row.Right - U(18), row.Y + row.Height / 2f);
                 GlyphButton(pin, U(11f), entry.Pinned ? "" : "", () => Clipboard?.TogglePin(entry), entry.Pinned ? Accent : Fg2);
                 GlyphButton(del, U(10f), "", () => Clipboard?.Remove(entry));
+                if (_settings.Shelf.Enabled) GlyphButton(new Vector2(row.Right - U(70), row.Y + row.Height / 2f), U(12f), "\uE8B7", () => SendToShelf(entry));
             }
             y += U(38f);
         }
@@ -735,11 +842,17 @@ internal sealed partial class IslandScene
             var row = new RectangleF(r.X + pad, y, r.Width - pad * 2f, U(38f));
             var live = e.Start <= now;
             _kit.Fill(new RectangleF(row.X + U(4), row.Y + U(5), U(3.5f), row.Height - U(10)), U(1.75f), live ? new Color4(0.2f, 0.84f, 0.35f, 1f) : Accent);
+            var trailing = row.Width - U(110);
+            if (e.JoinUrl is { } link)
+            {
+                Chip(new RectangleF(row.Right - U(64), row.Y + U(7), U(58), U(24)), L.T("Join"), () => OpenLink?.Invoke(link), accent: live || e.Start - now < TimeSpan.FromMinutes(10));
+                trailing -= U(66);
+            }
             var time = e.AllDay ? L.T("All day") : e.Start.Date == now.Date ? e.Start.ToString("t", L.Culture) : e.Start.ToString("ddd", L.Culture) + " " + e.Start.ToString("t", L.Culture);
-            _kit.TextClipped(e.Title, new RectangleF(row.X + U(16), row.Y + U(2), row.Width - U(110), U(18)), U(13f), FontWeight.SemiBold, Fg, 0, U(10));
+            _kit.TextClipped(e.Title, new RectangleF(row.X + U(16), row.Y + U(2), trailing, U(18)), U(13f), FontWeight.SemiBold, Fg, 0, U(10));
             var sub = string.IsNullOrEmpty(e.Location) ? time : $"{time} · {e.Location}";
-            _kit.TextClipped(sub, new RectangleF(row.X + U(16), row.Y + U(20), row.Width - U(110), U(16)), U(11.5f), FontWeight.Regular, Fg2, 0, U(10));
-            _kit.Text(live ? L.T("now") : UntilText(e.Start, now), row.Right - U(8), row.Y + U(10), U(11.5f), FontWeight.Medium, live ? new Color4(0.2f, 0.84f, 0.35f, 1f) : Tertiary, TextAlign.Right);
+            _kit.TextClipped(sub, new RectangleF(row.X + U(16), row.Y + U(20), trailing, U(16)), U(11.5f), FontWeight.Regular, Fg2, 0, U(10));
+            _kit.Text(live ? L.T("now") : UntilText(e.Start, now), row.Right - U(e.JoinUrl is null ? 8 : 74), row.Y + U(10), U(11.5f), FontWeight.Medium, live ? new Color4(0.2f, 0.84f, 0.35f, 1f) : Tertiary, TextAlign.Right);
             y += U(42f);
         }
     }
@@ -784,7 +897,7 @@ internal sealed partial class IslandScene
             var frac = _timer.Fraction(now);
             var color = _timer.Kind is TimerKind.ShortBreak or TimerKind.LongBreak ? new Color4(0.2f, 0.84f, 0.35f, 1f) : Accent;
             if (frac > 0) _kit.Fill(new RectangleF(track.X, track.Y, MathF.Max(U(6f), track.Width * frac), track.Height), U(3f), color);
-            _kit.Text(L.F("of {0}", Clock(_timer.Total)), track.X, track.Bottom + U(8f), U(11.5f), FontWeight.Medium, Tertiary);
+            _kit.Text(L.F("of {0}", Clock(_timer.Total)) + (FocusQuiet ? $"  ·  {L.T("Notifications paused")}" : ""), track.X, track.Bottom + U(8f), U(11.5f), FontWeight.Medium, Tertiary);
             if (_timer.FocusDone > 0) _kit.Text(L.N(_timer.FocusDone, "{0} focus session done", "{0} focus sessions done"), track.Right, track.Bottom + U(8f), U(11.5f), FontWeight.Medium, Tertiary, TextAlign.Right);
         }
     }
@@ -815,6 +928,14 @@ internal sealed partial class IslandScene
         Spark(graph, _histDown, max, Accent);
         Spark(graph, _histUp, max, Fg2.WithA(0.7f));
 
+        if (s.Gpu is { } gpu)
+        {
+            var slot = (h - U(12f)) / 3f;
+            Meter(new RectangleF(net.Right + gap, top, rightW, slot), "CPU", s.Cpu, 0.85f);
+            Meter(new RectangleF(net.Right + gap, top + slot + U(6f), rightW, slot), "GPU", gpu, 0.95f);
+            Meter(new RectangleF(net.Right + gap, top + (slot + U(6f)) * 2f, rightW, slot), L.T("Memory"), s.Memory, 0.9f, $"{s.MemoryUsedGb:0.0} / {s.MemoryTotalGb:0} GB");
+            return;
+        }
         var cpu = new RectangleF(net.Right + gap, top, rightW, (h - U(8)) / 2f);
         _kit.Fill(cpu, U(14f), Ctl.WithA(Ctl.A * 0.7f));
         _kit.Text("CPU", cpu.X + U(12), cpu.Y + U(8), U(11f), FontWeight.SemiBold, Tertiary);
@@ -827,6 +948,15 @@ internal sealed partial class IslandScene
         _kit.Text($"{(int)MathF.Round(s.Memory * 100)}%", mem.Right - U(12), mem.Y + U(6), U(17f), FontWeight.SemiBold, Fg, TextAlign.Right);
         Bar(new RectangleF(mem.X + U(12), mem.Bottom - U(14), mem.Width - U(24), U(5)), s.Memory, s.Memory > 0.9f ? new Color4(1f, 0.27f, 0.23f, 1f) : Accent);
         _kit.Text($"{s.MemoryUsedGb:0.0} / {s.MemoryTotalGb:0} GB", mem.X + U(12), mem.Y + U(27), U(11f), FontWeight.Medium, Fg2);
+    }
+
+    private void Meter(RectangleF box, string label, float value, float limit, string detail = "")
+    {
+        _kit.Fill(box, U(12f), Ctl.WithA(Ctl.A * 0.7f));
+        var w = _kit.Text(label, box.X + U(12f), box.Y + U(7f), U(11f), FontWeight.SemiBold, Tertiary);
+        _kit.Text(detail, box.X + U(18f) + w, box.Y + U(8f), U(10f), FontWeight.Medium, Tertiary);
+        _kit.Text($"{(int)MathF.Round(value * 100)}%", box.Right - U(12f), box.Y + U(4.5f), U(14f), FontWeight.SemiBold, Fg, TextAlign.Right);
+        Bar(new RectangleF(box.X + U(12f), box.Bottom - U(10f), box.Width - U(24f), U(4f)), value, value >= limit ? AlertRed : Accent);
     }
 
     private void Bar(RectangleF track, float value, Color4 color)
@@ -875,6 +1005,12 @@ internal sealed partial class IslandScene
             case ViewKind.Clipboard:
                 _clipScroll = Math.Max(0, _clipScroll + steps);
                 break;
+            case ViewKind.Notices:
+                _noticeScroll = Math.Max(0, _noticeScroll + steps);
+                break;
+            case ViewKind.Mixer:
+                _mixerScroll = Math.Max(0, _mixerScroll + steps);
+                break;
         }
         _holdUntil = DateTime.UtcNow.AddSeconds(4);
         _pendingFrame = true;
@@ -884,6 +1020,7 @@ internal sealed partial class IslandScene
     {
         TickTimer(now);
         TickShelf(now);
+        if (_searching && !(_expanded && _panel == Panel.Clipboard)) EndSearch();
         if (!(_expanded && _panel == Panel.Quick) && (_qEdit || _qg is not null))
         {
             _qEdit = false;
@@ -893,6 +1030,6 @@ internal sealed partial class IslandScene
             _qWork = null;
             _qBase = null;
         }
-        if (_hovered) _holdUntil = now.AddSeconds(1);
+        if (_hovered && (now - _openedAt).TotalSeconds >= 0.6 / Motion.Open.Speed) _holdUntil = now;
     }
 }

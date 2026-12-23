@@ -12,7 +12,7 @@
     <RootNamespace>Orb</RootNamespace>
     <AssemblyName>Orb</AssemblyName>
     <Product>Orb</Product>
-    <Version>0.6.0</Version>
+    <Version>0.7.0</Version>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>

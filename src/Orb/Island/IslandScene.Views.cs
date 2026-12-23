@@ -45,6 +45,12 @@ internal sealed partial class IslandScene
             case ViewKind.Glance:
                 DrawGlance(r);
                 break;
+            case ViewKind.Notices:
+                DrawNotices(r);
+                break;
+            case ViewKind.Mixer:
+                DrawMixer(r);
+                break;
             case ViewKind.MediaCompact:
                 DrawMediaCompact(r, dt);
                 break;
@@ -175,6 +181,15 @@ internal sealed partial class IslandScene
     {
         var m = CurrentMedia;
         var pad = U(5.5f);
+        if (Side)
+        {
+            var side = r.Width - pad * 2f;
+            DrawArt(new RectangleF(r.X + pad, r.Y + pad, side, side), side * 0.3f);
+            var span = U(3f) * _settings.Media.VisualizerBars + U(2.2f) * (_settings.Media.VisualizerBars - 1);
+            span = MathF.Min(span, side);
+            DrawBars(new RectangleF(r.X + (r.Width - span) / 2f, r.Y + side + pad * 2f, span, U(16f)), dt);
+            return;
+        }
         var art = r.Height - pad * 2f;
         var artRect = new RectangleF(r.X + pad + U(2), r.Y + pad, art, art);
         DrawArt(artRect, art * 0.3f);
@@ -185,7 +200,8 @@ internal sealed partial class IslandScene
         {
             var x = artRect.Right + U(10);
             var box = new RectangleF(x, r.Y, barsRect.Left - U(10) - x, r.Height);
-            Marquee(m.Title, box, U(12.5f), FontWeight.SemiBold, Fg);
+            if (LyricInPill(m) && LyricText(m) is { Length: > 1 } lyric) _kit.TextClipped(lyric, box, U(12.5f), FontWeight.SemiBold, Fg, 0f, U(14f));
+            else Marquee(m.Title, box, U(12.5f), FontWeight.SemiBold, Fg);
         }
     }
 
@@ -232,7 +248,7 @@ internal sealed partial class IslandScene
         var subtitle = Subtitle(m);
         Marquee(m.Title, new RectangleF(tx, r.Y + pad + U(4), tw, U(22)), U(15.5f), FontWeight.SemiBold, Fg);
         if (subtitle.Length > 0) Marquee(subtitle, new RectangleF(tx, r.Y + pad + U(27), r.Right - pad - tx, U(19)), U(13f), FontWeight.Regular, Fg2);
-        if (!HasRail(ViewKind.MediaExpanded)) DrawSectionIcons(r.Right - pad - U(4), r.Y + pad + U(58));
+        if (!HasRail(ViewKind.MediaExpanded)) DrawShortcuts(r, pad, labels: false);
         if (_settings.Media.ShowSourceApp && !string.IsNullOrEmpty(m.AppName))
         {
             var label = m.SessionCount > 1 ? L.Rtl ? $"‹  {m.AppName}" : $"{m.AppName}  ›" : m.AppName;
@@ -243,7 +259,12 @@ internal sealed partial class IslandScene
             if (m.SessionCount > 1) AddHit(new RectangleF(tx - U(4), ly - U(3), lw + U(20), U(22)), _media.CycleSource);
         }
 
-        DrawTransport(r, m, artRect.Bottom + U(18));
+        if (HasLyrics(m))
+        {
+            _kit.TextClipped(LyricText(m), new RectangleF(r.X + pad, artRect.Bottom + U(10f), r.Width - pad * 2f, U(20f)), U(13f), FontWeight.SemiBold, Accent, 0f, U(14f));
+            r = new RectangleF(r.X, r.Y + U(LyricH), r.Width, r.Height - U(LyricH));
+        }
+        DrawTransport(r, m, r.Y + pad + artSize + U(18));
 
         var vy = r.Y + U(193);
         Icons.Speaker(_kit, new Vector2(r.X + pad + U(8), vy), U(15), Fg2, _audio.Volume, _audio.Muted);
@@ -334,6 +355,7 @@ internal sealed partial class IslandScene
             _kit.Line(c + new Vector2(-U(3), 0), c + new Vector2(U(3), U(6)), col, U(2));
         });
         _kit.Text(L.T("Sound Output"), r.X + pad + U(24), r.Y + U(17), U(15f), FontWeight.SemiBold, Fg);
+        Chip(new RectangleF(r.Right - pad - U(96f), r.Y + U(15f), U(96f), U(24f)), L.T("App volume"), () => OpenPanel(Panel.Mixer, DateTime.UtcNow));
         var y = r.Y + U(52);
         foreach (var device in _audio.Outputs.Take(6))
         {
@@ -481,6 +503,15 @@ internal sealed partial class IslandScene
         if (a is null) return;
         var cy = r.Y + r.Height / 2f;
         var color = ActivityColor(a);
+        if (Side)
+        {
+            var cx = r.X + r.Width / 2f;
+            var note = a.Icon == "timer" ? a.Title : a.Progress is not null ? $"{(int)MathF.Round(_activityProgress.Value * 100)}%" : "";
+            DrawActivityIcon(a, new Vector2(cx, r.Y + U(note.Length > 0 ? 20f : 28f)), U(16), color);
+            _kit.Text(note, cx, cy - U(8f), U(12f), FontWeight.SemiBold, Fg, TextAlign.Center);
+            DrawActivityBadge(a, new Vector2(cx, r.Bottom - U(note.Length > 0 ? 22f : 28f)), U(15f), _activityProgress.Value);
+            return;
+        }
         DrawActivityIcon(a, new Vector2(r.X + U(22), cy), U(16), color);
         var right = r.Right - U(22);
         DrawActivityBadge(a, new Vector2(right, cy), r.Height * 0.36f, _activityProgress.Value);
@@ -528,13 +559,15 @@ internal sealed partial class IslandScene
         var meta = !string.IsNullOrEmpty(a.Source) ? a.Source : "";
         if (_activities.Count > 1) meta = string.IsNullOrEmpty(meta) ? L.F("+{0} more", _activities.Count - 1) : $"{meta}  ·  {L.F("+{0} more", _activities.Count - 1)}";
         _kit.Text(meta, track.X, barY + U(11), U(11.5f), FontWeight.Medium, Tertiary);
-        DrawSectionIcons(r.X + r.Width / 2f + (RailItems().Count - 2) * U(13.5f), barY + U(22f));
+        DrawShortcuts(r, pad, labels: false);
     }
 
     private void DrawNotification(RectangleF r)
     {
         var n = _notice;
         if (n is null) return;
+        DrawNoticeActions(r, n);
+        if (n.Actions.Count > 0) r = new RectangleF(r.X, r.Y, r.Width, r.Height - U(NoticeActionH - 4f));
         var pad = U(16f);
         var icon = new RectangleF(r.X + pad, r.Y + (r.Height - U(40)) / 2f, U(40), U(40));
         if (_noticeIcon is not null)
@@ -552,7 +585,7 @@ internal sealed partial class IslandScene
         var hasBody = !string.IsNullOrWhiteSpace(n.Body) && _settings.Notifications.ShowBody;
         var top = hasBody ? r.Y + U(14) : r.Y + (r.Height - U(38)) / 2f;
         var appW = _kit.Text(n.App, tx, top, U(11.5f), FontWeight.SemiBold, Tertiary);
-        if (_hovered) GlyphButton(new Vector2(r.Right - pad - U(6), top + U(7)), U(9f), "\uE711", () => n.Until = DateTime.UtcNow);
+        if (_hovered) GlyphButton(new Vector2(r.Right - pad - U(6), top + U(7)), U(11f), "\uE711", DismissNotice, Fg);
         else _kit.Text(L.T("now"), r.Right - pad, top, U(11.5f), FontWeight.Medium, Tertiary, TextAlign.Right);
         if (_noticeQueue.Count > 0) _kit.Text(L.F("+{0} more", _noticeQueue.Count), tx + appW + U(8), top, U(11.5f), FontWeight.Medium, Tertiary);
         Marquee(n.Title, new RectangleF(tx, top + U(16), tw, U(21)), U(14f), FontWeight.SemiBold, Fg);
@@ -561,7 +594,7 @@ internal sealed partial class IslandScene
             _kit.TextClipped(n.Body, new RectangleF(tx, top + U(37), tw, U(19)), U(12.5f), FontWeight.Regular, Fg2, 0, U(16));
         }
         var life = (float)((n.Until - DateTime.UtcNow).TotalMilliseconds / Math.Max(1, n.DurationMs));
-        if (!_hovered && life > 0)
+        if (!_hovered && life > 0 && n.Actions.Count == 0)
         {
             var bw = U(28);
             _kit.Fill(new RectangleF(r.X + (r.Width - bw) / 2f, r.Bottom - U(7), bw * Math.Clamp(life, 0, 1), U(2.5f)), U(1.25f), Fg2.WithA(0.35f));
@@ -569,33 +602,51 @@ internal sealed partial class IslandScene
         _ = appW;
     }
 
+    private float GlanceHeight() => 92f + GlanceRows().Count * GlanceRowH;
+
     private void DrawGlance(RectangleF r)
     {
         var now = DateTime.Now;
-        var pad = U(22f);
+        var pad = U(20f);
         var time = now.ToString("t", L.Culture);
-        _kit.Text(time, r.X + pad, r.Y + U(16), U(34f), FontWeight.SemiBold, Fg);
-        _kit.Text(now.ToString(L.T("dddd, MMMM d"), L.Culture), r.X + pad + U(2), r.Y + U(60), U(13f), FontWeight.Medium, Fg2);
-        var next = NextEventText();
-        if (next.Length > 0)
+        _kit.Text(time, r.X + pad, r.Y + U(13f), U(34f), FontWeight.SemiBold, Fg);
+        var chipW = U(92f);
+        var date = now.ToString(L.T("dddd, MMMM d"), L.Culture);
+        var weather = WeatherText();
+        if (weather.Length > 0)
         {
-            Icons.Bell(_kit, new Vector2(r.X + pad + U(8), r.Y + U(91)), U(10f), Accent);
-            _kit.TextClipped(next, new RectangleF(r.X + pad + U(18), r.Y + U(82), r.Width * 0.46f, U(18)), U(11.5f), FontWeight.Medium, Fg2, 0, U(8));
-            AddHit(new RectangleF(r.X + pad, r.Y + U(80), r.Width * 0.52f, U(22)), () => OpenPanel(Panel.Calendar, DateTime.UtcNow));
+            var timeW = _kit.TextWidth(time, U(34f), FontWeight.SemiBold);
+            _kit.TextClipped(weather, new RectangleF(r.X + pad + timeW + U(12f), r.Y + U(23f), r.Width - pad * 2f - chipW - timeW - U(20f), U(18f)), U(13f), FontWeight.SemiBold, Fg, 0f, U(8f));
+            _kit.TextClipped(Weather?.Current?.Place ?? "", new RectangleF(r.X + pad + timeW + U(12f), r.Y + U(39f), r.Width - pad * 2f - chipW - timeW - U(20f), U(15f)), U(11f), FontWeight.Medium, Fg2, 0f, U(8f));
         }
-        if (!HasRail(ViewKind.Glance)) DrawSectionIcons(r.Right - pad - U(4), r.Bottom - U(17));
-        var rx = r.Right - pad;
+        _kit.Text(date, r.X + pad + U(2), r.Y + U(57f), U(13f), FontWeight.Medium, Fg2);
+
+        var chipH = U(26f);
+        var chipX = r.Right - pad - chipW;
         var battery = BatteryInfo?.Invoke();
-        var y = r.Y + U(28);
+        var hasBattery = battery is { HasBattery: true };
+        var y = r.Y + (hasBattery ? U(18f) : U(34f));
         if (battery is { HasBattery: true } b)
         {
             var fill = b.Charging ? new Color4(0.2f, 0.84f, 0.35f, 1f) : b.Percent < 20 ? new Color4(1f, 0.27f, 0.23f, 1f) : Fg;
-            Icons.Battery(_kit, new Vector2(rx - U(12), y + U(9)), U(19), Fg, fill, b.Percent / 100f, b.Charging);
-            _kit.Text($"{b.Percent}%", rx - U(30), y, U(13f), FontWeight.SemiBold, Fg, TextAlign.Right);
-            y += U(28);
+            var chip = new RectangleF(chipX, y, chipW, chipH);
+            StatusChip(chip, $"{b.Percent}%", false);
+            Icons.Battery(_kit, new Vector2(chip.X + U(20f), chip.Y + chipH / 2f), U(17f), Fg, fill, b.Percent / 100f, b.Charging);
+            y += chipH + U(6f);
         }
-        Icons.Speaker(_kit, new Vector2(rx - U(10), y + U(9)), U(15), Fg2, _audio.Volume, _audio.Muted);
-        _kit.Text(_audio.Muted ? L.T("Muted") : $"{(int)MathF.Round(_audio.Volume * 100)}%", rx - U(30), y, U(13f), FontWeight.SemiBold, Fg2, TextAlign.Right);
-        AddHit(new RectangleF(rx - U(90), y - U(4), U(90), U(26)), _audio.ToggleMute);
+        var volume = new RectangleF(chipX, y, chipW, chipH);
+        StatusChip(volume, _audio.Muted ? L.T("Muted") : $"{(int)MathF.Round(_audio.Volume * 100)}%", IsHover(volume));
+        Icons.Speaker(_kit, new Vector2(volume.X + U(19f), volume.Y + chipH / 2f), U(14f), Fg, _audio.Volume, _audio.Muted);
+        AddHit(volume, () => OpenPanel(Panel.Mixer, DateTime.UtcNow));
+        AddHit(new RectangleF(volume.X, volume.Y, U(34f), volume.Height), _audio.ToggleMute);
+
+        DrawGlanceRows(r, pad);
+        if (!HasRail(ViewKind.Glance)) DrawShortcuts(r, pad, labels: true);
+    }
+
+    private void StatusChip(RectangleF r, string text, bool hover)
+    {
+        _kit.Fill(r, r.Height / 2f, hover ? Ctl.WithA(MathF.Min(1f, Ctl.A * 1.8f)) : Ctl.WithA(Ctl.A * 0.7f));
+        _kit.Text(text, r.Right - U(12f), r.Y + (r.Height - U(12.5f) * 1.33f) / 2f, U(12.5f), FontWeight.SemiBold, Fg, TextAlign.Right);
     }
 }

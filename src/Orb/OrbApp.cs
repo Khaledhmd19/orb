@@ -52,6 +52,12 @@ internal sealed unsafe partial class OrbApp : IDisposable
     private double _nextRadioPoll;
     private int _monLeft;
     private int _monTop;
+    private RECT _workArea;
+    private nint _typedFrom;
+    private MediaInfo _nowPlaying = new();
+    private LyricsService _lyrics = null!;
+    private readonly PrivacyWatcher _privacy = new();
+    private readonly WeatherService _weather = new();
     private string _downloadKey = "";
     private bool? _bannerState;
     private bool _notificationsStarted;
@@ -111,11 +117,12 @@ internal sealed unsafe partial class OrbApp : IDisposable
         _overlay.Create(_window.Handle);
         _thumbs = new ThumbnailCache(_ui);
         _thumbs.Loaded += _ => _dirty = true;
-        _clipboard = new ClipboardHistory(_window.Handle);
+        _clipboard = new ClipboardHistory(_window.Handle, _ui);
         _hotkeys = new HotkeyManager(_window.Handle);
         _hotkeys.Pressed += id => RunAction(id);
         _api.FailedHotkeys = () => _hotkeys.Failed.ToList();
-        _shelf.Load();
+        if (_shelf.Load()) ClipboardHistory.CleanFiles(_shelf.Items.Select(i => i.Path));
+        _lyrics = new LyricsService(_ui);
         _shelf.Changed += () => _dirty = true;
         _media = new MediaService(_ui);
         _audio = new AudioService(_ui);
@@ -139,6 +146,15 @@ internal sealed unsafe partial class OrbApp : IDisposable
             QuickState = QuickState,
             RunAction = RunAction,
             DragOutRequested = DragOut,
+            Weather = _weather,
+            Lyrics = _lyrics,
+            MuteApp = MuteApp,
+            OpenLink = OpenTarget,
+            PickKeyDown = () => (User32.GetAsyncKeyState(0x11) & 0x8000) != 0,
+            CopyFiles = items => _clipboard.SetFiles(items.Select(i => i.Path).ToList()),
+            ZipFiles = ZipFiles,
+            ClipToShelf = ClipToShelf,
+            Typing = Typing,
             ActivateNotice = ActivateNotice,
             ActivateActivity = ActivateActivity,
             Effect = TriggerEffect,
@@ -224,6 +240,16 @@ internal sealed unsafe partial class OrbApp : IDisposable
             _scene.Wheel(delta);
             _dirty = true;
         };
+        _window.Character += c =>
+        {
+            _scene.Type(c);
+            _dirty = true;
+        };
+        _window.FocusLost += () =>
+        {
+            _scene.EndSearch(giveBack: false);
+            _dirty = true;
+        };
         _window.DisplayChanged += () => _ui.Post(() => Place(force: true));
         _window.Wake += () => _dirty = true;
         _window.SystemMessage += OnSystemMessage;
@@ -236,7 +262,9 @@ internal sealed unsafe partial class OrbApp : IDisposable
 
         _media.Changed += info =>
         {
+            _nowPlaying = info;
             _scene.SetMedia(info);
+            _lyrics.Request(info);
             _dirty = true;
         };
         _ = _media.StartAsync();
@@ -287,11 +315,14 @@ internal sealed unsafe partial class OrbApp : IDisposable
         });
         _api.NotifyPosted += req => _ui.Post(() =>
         {
+            var entry = new NoticeEntry { App = req.App ?? "Orb", Title = req.Title, Body = req.Body ?? "", Url = req.Url };
+            _scene.History.Add(entry);
             _scene.PostNotice(new Notice
             {
-                App = req.App ?? "Orb",
-                Title = req.Title,
-                Body = req.Body ?? "",
+                Entry = entry,
+                App = entry.App,
+                Title = entry.Title,
+                Body = entry.Body,
                 Color = req.Color is null ? null : OrbColor.Parse(req.Color),
                 Url = req.Url,
                 DurationMs = req.DurationMs ?? _settings.Notifications.DurationMs,
@@ -311,6 +342,13 @@ internal sealed unsafe partial class OrbApp : IDisposable
         });
         _api.QuitRequested += () => _ui.Post(() => _quit = true);
 
+        _lyrics.Changed += () => _dirty = true;
+        _weather.Changed += () => _ui.Post(() => _dirty = true);
+        _privacy.Changed += use => _ui.Post(() =>
+        {
+            _scene.Privacy = use;
+            _dirty = true;
+        });
         _calendar.Changed += () => _ui.Post(() => _dirty = true);
         _calendarTick = new Timer(_ => _ui.Post(CalendarTick), null, 15000, 20000);
         _stats.Updated += () =>
@@ -332,11 +370,8 @@ internal sealed unsafe partial class OrbApp : IDisposable
         {
             if (!_settings.Notifications.Enabled) return;
             if (_bannerState == true && !string.IsNullOrEmpty(n.AppId)) BannerSuppressor.Suppress(n.AppId);
-            if (_settings.Notifications.DoNotDisturb) return;
-            if (_settings.Notifications.MutedApps.Any(a => string.Equals(a, n.App, StringComparison.OrdinalIgnoreCase))) return;
             Log.Info($"notification from {n.App} ({n.AppId})");
-            _scene.PostNotice(new Notice { App = n.App, AppId = n.AppId, Title = n.Title, Body = n.Body, Icon = n.Icon, DurationMs = _settings.Notifications.DurationMs });
-            _dirty = true;
+            ReceiveNotification(n.App, n.AppId, n.Title, n.Body, n.Icon);
         });
 
         ReadPower(initial: true);
@@ -441,6 +476,10 @@ internal sealed unsafe partial class OrbApp : IDisposable
         }
         _clipboard.Configure(settings.Clipboard);
         _calendar.Configure(settings.Calendar);
+        _privacy.Configure(settings.Behavior.ShowPrivacyDots);
+        _weather.Configure(settings.Weather);
+        _lyrics.Enabled = settings.Media.Enabled && settings.Media.Lyrics;
+        _lyrics.Request(_nowPlaying);
         _hotkeys.Apply(settings.Hotkeys);
         var downloadKey = $"{settings.Downloads.Enabled}|{settings.Downloads.WatchTelegram}|{string.Join(';', settings.Downloads.Folders)}";
         if (downloadKey != _downloadKey)
@@ -492,13 +531,26 @@ internal sealed unsafe partial class OrbApp : IDisposable
         var w = (int)_scene.CanvasWidth;
         var h = (int)_scene.CanvasHeight;
         var m = info.rcMonitor;
-        var room = Math.Max(0, (m.Width - w) / 2);
-        _windowX = m.Left + (m.Width - w) / 2 + Math.Clamp((int)(_settings.Behavior.HorizontalOffset * CurrentDpiScale()), -room, room);
-        _windowY = m.Top;
+        var area = info.rcWork;
+        var placement = _settings.Behavior;
+        var shift = (int)(placement.HorizontalOffset * CurrentDpiScale());
+        var roomX = Math.Max(0, (m.Width - w) / 2);
+        var roomY = Math.Max(0, (area.Height - h) / 2);
+        _windowX = placement.Placement switch
+        {
+            IslandPlacement.TopLeft or IslandPlacement.BottomLeft => m.Left,
+            IslandPlacement.TopRight or IslandPlacement.BottomRight => m.Right - w,
+            IslandPlacement.Left => area.Left,
+            IslandPlacement.Right => area.Right - w,
+            _ => m.Left + (m.Width - w) / 2 + Math.Clamp(shift, -roomX, roomX),
+        };
+        _windowY = placement.IsSide
+            ? area.Top + (area.Height - h) / 2 + Math.Clamp((int)(placement.VerticalOffset * CurrentDpiScale()), -roomY, roomY)
+            : placement.IsBottom ? area.Bottom + (int)_scene.BottomPad - h : m.Top;
+        _workArea = area;
         _window.SetBounds(_windowX, _windowY, w, h);
         _surface.Resize(w, h);
         _overlay.SetMonitor(m.Left, m.Top, m.Width, m.Height, CurrentDpiScale());
-        _overlay.MonitorHandle = monitor;
         _monLeft = m.Left;
         _monTop = m.Top;
         UpdateCapture();
@@ -560,6 +612,12 @@ internal sealed unsafe partial class OrbApp : IDisposable
             case TrayIcon.CmdCalendar:
                 _scene.OpenPanel(Panel.Calendar, DateTime.UtcNow);
                 break;
+            case TrayIcon.CmdNotices:
+                _scene.OpenPanel(Panel.Notices, DateTime.UtcNow);
+                break;
+            case TrayIcon.CmdMixer:
+                _scene.OpenPanel(Panel.Mixer, DateTime.UtcNow);
+                break;
             case TrayIcon.CmdTimer:
                 _scene.OpenPanel(Panel.Timer, DateTime.UtcNow);
                 break;
@@ -616,13 +674,24 @@ internal sealed unsafe partial class OrbApp : IDisposable
         }
     }
 
+    private bool WorkAreaMoved()
+    {
+        MONITORINFOEXW info = default;
+        info.cbSize = (uint)sizeof(MONITORINFOEXW);
+        if (!User32.GetMonitorInfo(_monitor, &info)) return false;
+        var area = info.rcWork;
+        return area.Left != _workArea.Left || area.Top != _workArea.Top || area.Right != _workArea.Right || area.Bottom != _workArea.Bottom;
+    }
+
     private void PollSystem(double now)
     {
         if (now < _nextSystemPoll) return;
         _nextSystemPoll = now + 1.0;
+        _stats.GpuWanted = !_locked && _scene.WantsGpu;
         if (_settings.Behavior.Monitor == MonitorMode.FollowCursor) Place(force: false);
+        if ((_settings.Behavior.IsSide || _settings.Behavior.IsBottom) && WorkAreaMoved()) Place(force: true);
         var fullscreen = _settings.Behavior.HideInFullscreen && FullscreenDetector.IsFullscreenOn(_monitor, _window.Handle);
-        var maximized = FullscreenDetector.IsMaximizedOn(_monitor);
+        var maximized = !_settings.Behavior.IsSide && !_settings.Behavior.IsBottom && FullscreenDetector.IsMaximizedOn(_monitor);
         var hideApps = _settings.Behavior.HideWhenForeground;
         var appHidden = false;
         if (hideApps.Count > 0)
@@ -656,6 +725,11 @@ internal sealed unsafe partial class OrbApp : IDisposable
         var zone = !inside && _scene.HoverZone(lx, ly);
         var hovered = inside || zone || _scene.IsDragging;
         _window.ClickThrough = !(inside || _scene.IsDragging);
+        if (inside && !_scene.IsDragging)
+        {
+            _scene.TrackCursor(lx, ly);
+            _window.CursorIsHand = _scene.WantsHandCursor;
+        }
         _scene.SetHovered(hovered, DateTime.UtcNow);
         if (!inside && !_scene.IsDragging) _scene.MouseMove(-1, -1);
     }
@@ -683,6 +757,19 @@ internal sealed unsafe partial class OrbApp : IDisposable
                 break;
             case "action":
                 RunAction(parts[1]);
+                break;
+            case "notify":
+                ReceiveNotification(parts[1], "", parts[2], parts[3], null);
+                break;
+            case "type":
+                foreach (var c in parts[1]) _scene.Type(c);
+                break;
+            case "lyrics":
+                _lyrics.Enabled = true;
+                _lyrics.Store(_scene.CurrentMedia.TrackKey, LyricsService.Parse(File.ReadAllText(Path.Combine(SettingsStore.Directory, "lyrics.lrc"))));
+                break;
+            case "privacy":
+                _scene.Privacy = new PrivacyUse(parts[1].Length > 0 ? [parts[1]] : [], parts[2].Length > 0 ? [parts[2]] : []);
                 break;
         }
         Log.Info($"diag {command} view={_scene.DebugState}");
@@ -834,6 +921,8 @@ internal sealed unsafe partial class OrbApp : IDisposable
         _calendarTick?.Dispose();
         _updates?.Dispose();
         _calendar.Dispose();
+        _privacy.Dispose();
+        _weather.Dispose();
         _stats.Dispose();
         _overlay?.Dispose();
         if (_bannerState == true) BannerSuppressor.Restore();

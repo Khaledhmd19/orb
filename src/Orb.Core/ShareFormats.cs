@@ -40,6 +40,7 @@ public static class ShareFormats
         var copy = JsonSerializer.Deserialize<OrbSettings>(json, SettingsStore.JsonOptions) ?? new OrbSettings();
         copy.Media.VlcPassword = "";
         copy.Calendar.Urls = [];
+        copy.Weather.City = "";
         return JsonSerializer.Serialize(new ShareEnvelope { Kind = ShareKind.Config, Settings = copy }, SettingsStore.JsonOptions);
     }
 

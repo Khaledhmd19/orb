@@ -19,7 +19,6 @@ SamplerState LinearClamp : register(s0);
 #define Radius Anim.w
 #define Depth Extra.x
 #define Seed Extra.y
-#define HasSource Extra.z
 #define Duration Extra.w
 
 struct VSOut
@@ -285,28 +284,18 @@ float4 PSLiquid(VSOut input) : SV_Target
     float first = exp(-a * a * 2.2);
     float second = exp(-b * b * 2.2) * 0.42;
     float slope = a * first * 2.0 + b * second * 2.0;
-    float shift = slope * fade * Depth * 46.0;
-
     float3 light = 0.0;
     float facing = dot(dir, normalize(float2(-0.35, 0.94)));
     float crest = exp(-pow((a - 0.42) / 0.16, 2.0)) + 0.4 * exp(-pow((b - 0.42) / 0.16, 2.0));
     float3 color = Palette(dir.x * 0.3 + sd * 0.0007 + 0.1);
     light += lerp(color, 1.0, 0.45) * crest * (0.45 + 0.55 * saturate(facing)) * 0.34;
     light += color * (first + second) * 0.13;
-    light *= fade * Intensity;
+    light += lerp(color, 1.0, 0.6) * saturate(slope) * Depth * 0.16;
+    light *= fade * Intensity * lerp(1.2, 2.6, Depth);
 
-    if (HasSource < 0.5) return Emit(light * 2.4, input.pos.xy);
-
-    float cover = saturate((first + second) * fade * Depth * 46.0 - 0.15);
-    float2 unit = Scale / (Screen * Scale);
-    float3 scene;
-    scene.r = SourceTex.SampleLevel(LinearClamp, (p - dir * shift * 0.90) * unit, 0).r;
-    scene.g = SourceTex.SampleLevel(LinearClamp, (p - dir * shift) * unit, 0).g;
-    scene.b = SourceTex.SampleLevel(LinearClamp, (p - dir * shift * 1.12) * unit, 0).b;
-    scene *= 1.0 - saturate(-slope) * fade * 0.20;
-    float3 glow = 1.0 - exp(-light * 1.5);
-    scene = scene + glow * (1.0 - scene);
-    return float4(scene * cover, cover);
+    float shade = saturate(-slope) * fade * Depth * Intensity * 0.34;
+    float4 glow = Emit(light, input.pos.xy);
+    return float4(glow.rgb, glow.a + shade * (1.0 - glow.a));
 }
 
 float4 PSSoft(VSOut input) : SV_Target

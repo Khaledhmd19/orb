@@ -28,18 +28,16 @@ internal sealed partial class IslandScene
     public IslandUniforms BuildUniforms(float backdropWidth, float backdropHeight)
     {
         var t = _theme;
-        var rect = ShapeRect;
-        var radius = MathF.Min(_r.Value * (rect.Height / MathF.Max(_h.Value, 1f)), MathF.Min(rect.Width, rect.Height) / 2f);
-        var attached = _settings.Behavior.AttachedToEdge;
-        var top = attached ? rect.Top - radius : rect.Top;
-        var height = attached ? rect.Height + radius : rect.Height;
-        var capsule = Math.Clamp((radius / MathF.Max(rect.Height / 2f, 1f) - 0.72f) / 0.28f, 0f, 1f);
+        var shape = ShapeRect;
+        var radius = MathF.Min(_r.Value * (shape.Height / MathF.Max(_h.Value, 1f)), MathF.Min(shape.Width, shape.Height) / 2f);
+        var rect = _kit.Map(ToEdge(shape, radius));
+        var capsule = Math.Clamp((radius / MathF.Max(MathF.Min(shape.Width, shape.Height) / 2f, 1f) - 0.72f) / 0.28f, 0f, 1f);
         var n = _settings.Appearance.CornerStyle == CornerStyle.Round ? 2f : 4.2f + (2f - 4.2f) * capsule;
 
         var u = new IslandUniforms
         {
-            Rect = new Vector4(rect.X + rect.Width / 2f, top + height / 2f, rect.Width / 2f, height / 2f),
-            Shape = new Vector4(radius, n, attached ? 1 : 0, _time),
+            Rect = new Vector4(rect.X + rect.Width / 2f, rect.Y + rect.Height / 2f, rect.Width / 2f, rect.Height / 2f),
+            Shape = new Vector4(radius, n, Attached ? 1 : 0, _time),
             Viewport = new Vector4(CanvasWidth, CanvasHeight, S, 0),
         };
 
@@ -114,12 +112,7 @@ internal sealed partial class IslandScene
         var opacity = Math.Clamp(_opacity.Value, 0f, 1f);
         if (opacity <= 0.003f) return;
 
-        var anchor = new Vector2(CenterX, Top);
-        var clip = shape;
-        if (_settings.Behavior.AttachedToEdge)
-        {
-            clip = new RectangleF(shape.X, shape.Y - radius, shape.Width, shape.Height + radius);
-        }
+        var clip = ToEdge(shape, radius);
 
         foreach (var (kind, slot) in _slots)
         {
@@ -128,7 +121,11 @@ internal sealed partial class IslandScene
             var size = TargetSize(kind);
             var w = size.Width * S;
             var h = size.Height * S;
-            var rect = new RectangleF(CenterX - w / 2f, Top, w, h);
+            var rect = new RectangleF(LeftFor(w), TopFor(h), w, h);
+            var anchor = Side
+                ? new Vector2(_kit.MapX(Anchor < 0 ? rect.X : rect.Right), rect.Y + h / 2f)
+                : new Vector2(_kit.MapX(rect.X + w / 2f), Bottom ? rect.Bottom : rect.Y);
+            if (IsCompact(kind) && DotsVisible) rect = Side ? new RectangleF(rect.X, rect.Y, rect.Width, rect.Height - U(DotLane)) : new RectangleF(rect.X, rect.Y, rect.Width - U(DotLane), rect.Height);
             if (HasRail(kind) && kind != ViewKind.Rail) rect = new RectangleF(rect.X, rect.Y, rect.Width, rect.Height - U(RailH));
             var scale = slot.Scale.Value;
             _kit.PushClip(clip, radius, alpha);
@@ -149,12 +146,20 @@ internal sealed partial class IslandScene
             _kit.PopLayer();
         }
 
+        if (IsCompact(_view) && DotsVisible)
+        {
+            _kit.PushClip(clip, radius, opacity);
+            DrawPrivacyDots(shape);
+            _kit.PopLayer();
+        }
+
         var bubble = Math.Clamp(_bubble.Value, 0f, 1f);
         if (bubble > 0.3f)
         {
             var br = BubbleRect;
             var center = new Vector2(br.X + br.Width / 2f, br.Y + br.Height / 2f);
-            _kit.PushOpacity(Math.Clamp((bubble - 0.3f) / 0.7f, 0f, 1f) * opacity, br);
+            _kit.PushOpacity(Math.Clamp((bubble - 0.3f) / 0.7f, 0f, 1f) * opacity, RectangleF.Inflate(br, U(8f), U(8f)));
+            if (OverBubble && !_expanded) _kit.Circle(center, br.Width / 2f, Ctl);
             if (BubbleActivity is { } activity) DrawActivityBadge(activity, center, br.Width / 2f, _bubbleProgress.Value, icon: true);
             else DrawShelfSatellite(center, br.Width / 2f);
             _kit.PopLayer();
@@ -168,6 +173,7 @@ internal sealed partial class IslandScene
             }
         }
 
+        DrawClipGhost();
         if (_settings.Advanced.ShowDebugOverlay) DrawDebugOverlay(dt);
     }
 
@@ -181,8 +187,8 @@ internal sealed partial class IslandScene
         var text = $"{_fps:0} fps · {FrameCpuMs:0.0} ms · {_view}";
         var size = 11f * S;
         var width = _kit.TextWidth(text, size, FontWeight.Medium) + 16f * S;
-        var box = new RectangleF(CenterX - width / 2f, CanvasHeight - 26f * S, width, 20f * S);
+        var box = new RectangleF(LeftFor(width), CanvasHeight - 26f * S, width, 20f * S);
         _kit.Fill(box, box.Height / 2f, new Color4(0f, 0f, 0f, 0.72f));
-        _kit.Text(text, CenterX, box.Y + 3f * S, size, FontWeight.Medium, new Color4(0.4f, 1f, 0.55f, 1f), TextAlign.Center);
+        _kit.Text(text, box.X + width / 2f, box.Y + 3f * S, size, FontWeight.Medium, new Color4(0.4f, 1f, 0.55f, 1f), TextAlign.Center);
     }
 }

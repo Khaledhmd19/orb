@@ -21,6 +21,8 @@ public static class ActionCatalog
         new("calendar", "Calendar", "Panels", ActionKind.Button, "", "Ctrl+Alt+C"),
         new("timer", "Timer", "Panels", ActionKind.Button, "", "Ctrl+Alt+T"),
         new("stats", "System stats", "Panels", ActionKind.Button, "", "Ctrl+Alt+I", true, "Stats"),
+        new("notices", "Notification history", "Panels", ActionKind.Button, "\uEA8F", "", true, "History"),
+        new("mixer", "App volume", "Panels", ActionKind.Button, "\uE9E9", "", true, "App volume"),
         new("expand", "Expand or collapse island", "Panels", ActionKind.Button, "", "Ctrl+Alt+G", false),
 
         new("now-playing", "Now playing", "Media", ActionKind.Button, "\uE8D6"),

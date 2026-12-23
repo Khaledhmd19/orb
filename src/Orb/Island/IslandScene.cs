@@ -13,9 +13,9 @@ internal sealed partial class IslandScene : IDisposable
 {
     private sealed class Slot
     {
-        public Spring Alpha { get; } = new(0, Motion.Content) { Epsilon = 0.004f };
-        public Spring Scale { get; } = new(0.9f, Motion.Content) { Epsilon = 0.002f };
-        public Spring Offset { get; } = new(0, Motion.Content) { Epsilon = 0.05f };
+        public Spring Alpha { get; } = new(0, Motion.Open.Content) { Epsilon = 0.004f };
+        public Spring Scale { get; } = new(0.9f, Motion.Open.Content) { Epsilon = 0.002f };
+        public Spring Offset { get; } = new(0, Motion.Open.Content) { Epsilon = 0.05f };
         public DateTime ShowAt { get; set; }
     }
 
@@ -29,20 +29,20 @@ internal sealed partial class IslandScene : IDisposable
     private readonly Queue<Notice> _noticeQueue = new();
     private readonly Dictionary<string, DateTime> _marquee = [];
 
-    private readonly Spring _w = new(124, Motion.Morph) { Epsilon = 0.05f };
-    private readonly Spring _h = new(34, Motion.Morph) { Epsilon = 0.05f };
-    private readonly Spring _r = new(17, Motion.Morph) { Epsilon = 0.05f };
-    private readonly Spring _opacity = new(0, Motion.Smooth) { Epsilon = 0.003f };
+    private readonly Spring _w = new(124, Motion.Open.Morph) { Epsilon = 0.05f };
+    private readonly Spring _h = new(34, Motion.Open.Morph) { Epsilon = 0.05f };
+    private readonly Spring _r = new(17, Motion.Open.Morph) { Epsilon = 0.05f };
+    private readonly Spring _opacity = new(0, Motion.Open.Smooth) { Epsilon = 0.003f };
     private readonly Spring _press = new(1, Motion.Press) { Epsilon = 0.0005f };
-    private readonly Spring _bubble = new(0, Motion.Morph) { Epsilon = 0.003f };
-    private readonly Spring _progressHover = new(0, Motion.Smooth) { Epsilon = 0.01f };
-    private readonly Spring _volumeHover = new(0, Motion.Smooth) { Epsilon = 0.01f };
+    private readonly Spring _bubble = new(0, Motion.Open.Morph) { Epsilon = 0.003f };
+    private readonly Spring _progressHover = new(0, Motion.Open.Smooth) { Epsilon = 0.01f };
+    private readonly Spring _volumeHover = new(0, Motion.Open.Smooth) { Epsilon = 0.01f };
     private readonly Spring _osdLevel = new(0, new SpringConfig(0.18f, 1f)) { Epsilon = 0.001f };
     private readonly Spring _activityProgress = new(0, new SpringConfig(0.35f, 1f)) { Epsilon = 0.001f };
     private readonly Spring _bubbleProgress = new(0, new SpringConfig(0.35f, 1f)) { Epsilon = 0.001f };
-    private readonly Spring _breathe = new(0, Motion.Smooth) { Epsilon = 0.002f };
-    private readonly Spring _railA = new(0, Motion.Smooth) { Epsilon = 0.003f };
-    private readonly Spring _railPos = new(1, Motion.Morph) { Epsilon = 0.002f };
+    private readonly Spring _breathe = new(0, Motion.Open.Smooth) { Epsilon = 0.002f };
+    private readonly Spring _railA = new(0, Motion.Open.Smooth) { Epsilon = 0.003f };
+    private readonly Spring _railPos = new(1, Motion.Open.Morph) { Epsilon = 0.002f };
 
     private OrbSettings _settings = new();
     private ThemeSpec _theme = ThemePresets.Get(null);
@@ -60,6 +60,8 @@ internal sealed partial class IslandScene : IDisposable
     private DateTime _peekUntil;
     private string _lastTrackKey = "";
     private bool _expanded;
+    private Vector2? _mutedAt;
+    private MotionSet _motion = Motion.Open;
     private bool _devicesOpen;
     private bool _hovered;
     private DateTime _hoverStart;
@@ -98,8 +100,40 @@ internal sealed partial class IslandScene : IDisposable
     public Func<(int Percent, bool Charging, bool HasBattery)>? BatteryInfo { get; set; }
 
     private float S => Scale;
-    private float CenterX => CanvasWidth / 2f;
-    private float Top => _settings.Behavior.AttachedToEdge ? 0f : _settings.Behavior.TopOffset * S;
+    private int Anchor => _settings.Behavior.Placement switch
+    {
+        IslandPlacement.TopLeft or IslandPlacement.Left or IslandPlacement.BottomLeft => _kit.Rtl ? 1 : -1,
+        IslandPlacement.TopRight or IslandPlacement.Right or IslandPlacement.BottomRight => _kit.Rtl ? -1 : 1,
+        _ => 0,
+    };
+
+    private float LeftFor(float width) => Anchor switch
+    {
+        < 0 => SideGap,
+        > 0 => CanvasWidth - SideGap - width,
+        _ => (CanvasWidth - width) / 2f,
+    };
+
+    private bool Side => _settings.Behavior.IsSide;
+
+    private bool Bottom => _settings.Behavior.IsBottom;
+
+    private bool Attached => _settings.Behavior.AttachedToEdge;
+
+    private float SideGap => Side && Attached ? 0f : _settings.Behavior.SideOffset * S;
+
+    private float EdgeGap => Attached ? 0f : _settings.Behavior.TopOffset * S;
+
+    public float BottomPad => Bottom && !Attached ? MathF.Ceiling(24f * S) : 0f;
+
+    private float TopFor(float height) => Side ? (CanvasHeight - height) / 2f : Bottom ? CanvasHeight - BottomPad - EdgeGap - height : EdgeGap;
+
+    private RectangleF ToEdge(RectangleF r, float radius)
+    {
+        if (!Attached) return r;
+        if (Side) return new RectangleF(Anchor < 0 ? r.X - radius : r.X, r.Y, r.Width + radius, r.Height);
+        return new RectangleF(r.X, Bottom ? r.Y : r.Y - radius, r.Width, r.Height + radius);
+    }
 
     public bool IsVisible => _opacity.Value > 0.002f || _opacity.Target > 0;
 
@@ -109,19 +143,21 @@ internal sealed partial class IslandScene : IDisposable
         _view is ViewKind.MediaCompact or ViewKind.MediaPeek or ViewKind.MediaExpanded &&
         !_hiddenBySystem && !_paused;
 
-    private MediaInfo CurrentMedia => _previewMedia is not null && DateTime.UtcNow < _previewUntil ? _previewMedia : _mediaInfo;
+    public MediaInfo CurrentMedia => _previewMedia is not null && DateTime.UtcNow < _previewUntil ? _previewMedia : _mediaInfo;
 
     public void ApplySettings(OrbSettings settings, float dpiScale)
     {
         _settings = settings;
         _theme = settings.ResolveTheme();
         Scale = dpiScale * Math.Clamp(settings.Appearance.Scale, 0.6f, 2f);
-        Motion.Apply(settings.Appearance.Motion, settings.Appearance.MotionSpeed);
+        Motion.Apply(settings.Appearance.Motion, settings.Appearance.MotionSpeed, settings.Appearance.CloseSpeed ?? settings.Appearance.MotionSpeed);
         _kit.FontFamily = settings.Appearance.FontFamily;
         var maxW = MathF.Max(settings.Appearance.ExpandedWidth, 440f);
         CanvasWidth = MathF.Ceiling((maxW + 160f + 2f * (settings.Appearance.IdleHeight + 14f)) * S);
         _kit.MirrorWidth = L.Rtl ? CanvasWidth : 0f;
-        CanvasHeight = MathF.Ceiling((settings.Behavior.TopOffset + 300f + 48f) * S);
+        CanvasHeight = settings.Behavior.IsSide
+            ? MathF.Ceiling((MaxPanelH + 2f * (settings.Appearance.IdleHeight + 32f)) * S)
+            : MathF.Ceiling((settings.Behavior.TopOffset + MaxPanelH + 48f) * S) + BottomPad;
         _visualizer.BandCount = settings.Media.VisualizerBars;
         _visualizer.Sensitivity = settings.Media.VisualizerSensitivity;
         UpdateAccentTarget();
@@ -285,6 +321,14 @@ internal sealed partial class IslandScene : IDisposable
                 _leaveTime = now;
                 _holdUntil = now.AddSeconds(6);
                 break;
+            case "motion":
+                _overview = true;
+                _expanded = true;
+                _panel = Panel.None;
+                _expandActivity = false;
+                _leaveTime = now;
+                _holdUntil = now.AddSeconds(0.6 + 0.9 / Motion.Open.Speed);
+                break;
             case "quick":
                 OpenPanel(Panel.Quick, now);
                 _holdUntil = now.AddSeconds(8);
@@ -307,6 +351,14 @@ internal sealed partial class IslandScene : IDisposable
                 break;
             case "clipboard":
                 OpenPanel(Panel.Clipboard, now);
+                _holdUntil = now.AddSeconds(8);
+                break;
+            case "notices":
+                OpenPanel(Panel.Notices, now);
+                _holdUntil = now.AddSeconds(8);
+                break;
+            case "mixer":
+                OpenPanel(Panel.Mixer, now);
                 _holdUntil = now.AddSeconds(8);
                 break;
             case "toggle":
@@ -387,22 +439,42 @@ internal sealed partial class IslandScene : IDisposable
         _ => null,
     };
 
+    private void ClearNotice()
+    {
+        _notice = null;
+        _noticeIcon?.Dispose();
+        _noticeIcon = null;
+    }
+
+    private void DropNotices(Predicate<Notice> match)
+    {
+        var keep = _noticeQueue.Where(n => !match(n)).ToList();
+        _noticeQueue.Clear();
+        foreach (var notice in keep) _noticeQueue.Enqueue(notice);
+        if (_notice is not null && match(_notice)) ClearNotice();
+    }
+
+    private void DismissNotice()
+    {
+        ClearNotice();
+        _mutedAt = _cursor;
+        _pendingFrame = true;
+    }
+
     private ViewKind Resolve(DateTime now)
     {
         if (_paused) return ViewKind.None;
 
         if (_notice is not null && now >= _notice.Until && !(_hovered && _view == ViewKind.Notification))
         {
-            _notice = null;
-            _noticeIcon?.Dispose();
-            _noticeIcon = null;
+            ClearNotice();
         }
         if (_notice is null && _noticeQueue.Count > 0 && !(_hiddenBySystem && _settings.Notifications.QuietInFullscreen))
         {
             _notice = _noticeQueue.Dequeue();
             _notice.Shown = now;
             _notice.Until = now.AddMilliseconds(_notice.DurationMs);
-            Effect?.Invoke("notification", _notice.Color);
+            if (!_notice.NoEffect) Effect?.Invoke(_notice.Style is { } style ? $"notification:{style}" : "notification", _notice.Color);
             _noticeIcon?.Dispose();
             (_noticeIcon, _) = ImageLoader.Load(_kit.Gpu, _notice.Icon, 96);
         }
@@ -435,7 +507,7 @@ internal sealed partial class IslandScene : IDisposable
         }
 
         if (_maximizedBelow && _settings.Behavior.HideOnMaximizedTitleBar && !_hovered) return ViewKind.None;
-        if (_hovered && SectionsOnHover && (now - _hoverStart).TotalMilliseconds >= 90) return ViewKind.Rail;
+        if (_hovered && _mutedAt is null && SectionsOnHover && (_view == ViewKind.Rail || !OverBubble) && (now - _hoverStart).TotalMilliseconds >= 90) return ViewKind.Rail;
         if (_settings.Behavior.IdleMode == IdleMode.AlwaysVisible || _hovered) return ViewKind.Idle;
         return activity is not null ? ViewKind.ActivityCompact : ViewKind.None;
     }
@@ -447,7 +519,29 @@ internal sealed partial class IslandScene : IDisposable
     private bool _overview;
     private int _lastMinute = -1;
 
+    private const float MaxPanelH = 312f;
+    private const float DotLane = 12f;
+
+    private float SideWidth => MathF.Max(_settings.Appearance.IdleHeight, 44f);
+
+    private static bool IsCompact(ViewKind kind) => kind is ViewKind.Idle or ViewKind.MediaCompact or ViewKind.ActivityCompact;
+
     private SizeF TargetSize(ViewKind kind)
+    {
+        var size = Side && (kind == ViewKind.None || IsCompact(kind)) ? SideSize(kind) : TargetSizeCore(kind);
+        if (!IsCompact(kind) || !DotsVisible) return size;
+        return Side ? new SizeF(size.Width, size.Height + DotLane) : new SizeF(size.Width + DotLane, size.Height);
+    }
+
+    private SizeF SideSize(ViewKind kind) => kind switch
+    {
+        ViewKind.Idle => IdleStackSize(),
+        ViewKind.MediaCompact => new SizeF(SideWidth, SideWidth + 28f),
+        ViewKind.ActivityCompact => new SizeF(SideWidth + 8f, 96f),
+        _ => new SizeF(SideWidth * 0.7f, 60f),
+    };
+
+    private SizeF TargetSizeCore(ViewKind kind)
     {
         var a = _settings.Appearance;
         var ih = a.IdleHeight;
@@ -456,17 +550,17 @@ internal sealed partial class IslandScene : IDisposable
         {
             ViewKind.None => new SizeF(a.IdleWidth * 0.7f, ih * 0.7f),
             ViewKind.Idle => new SizeF(IdleWidth(), ih),
-            ViewKind.Shelf or ViewKind.Quick or ViewKind.Timer or ViewKind.Stats or ViewKind.Clipboard or ViewKind.Calendar => PanelSize(kind),
-            ViewKind.Glance => new SizeF(MathF.Min(ew, 340f), 104f + (HasRail(kind) ? RailH : 0f)),
+            ViewKind.Shelf or ViewKind.Quick or ViewKind.Timer or ViewKind.Stats or ViewKind.Clipboard or ViewKind.Calendar or ViewKind.Notices or ViewKind.Mixer => PanelSize(kind),
+            ViewKind.Glance => new SizeF(MathF.Min(ew, 372f), GlanceHeight() + (HasRail(kind) ? RailH : ShortcutTallH + ShortcutPad)),
             ViewKind.MediaCompact => new SizeF(CompactMediaWidth(), ih),
             ViewKind.MediaPeek => new SizeF(MathF.Min(ew, 380f), 70f),
-            ViewKind.MediaExpanded => new SizeF(ew, 214f + (HasRail(kind) ? RailH : 0f)),
+            ViewKind.MediaExpanded => new SizeF(ew, 214f + (HasLyrics(CurrentMedia) ? LyricH : 0f) + (HasRail(kind) ? RailH : ShortcutH + ShortcutPad)),
             ViewKind.Rail => new SizeF(344f, RailH),
             ViewKind.MediaDevices => new SizeF(ew, 62f + Math.Min(_audio.Outputs.Count, 6) * 38f),
             ViewKind.Osd => new SizeF(_osd?.Kind is OsdKind.Volume or OsdKind.Brightness ? 300f : 320f, ih + 4f),
             ViewKind.ActivityCompact => new SizeF(MathF.Max(260f, MathF.Min(360f, 120f + _kit.TextWidth(PrimaryActivity?.Title ?? "", 12.5f * S, Vortice.DirectWrite.FontWeight.SemiBold) / S)), ih),
-            ViewKind.ActivityExpanded => new SizeF(ew, 128f),
-            ViewKind.Notification => new SizeF(ew, string.IsNullOrWhiteSpace(_notice?.Body) || !_settings.Notifications.ShowBody ? 70f : 86f),
+            ViewKind.ActivityExpanded => new SizeF(ew, 124f + ShortcutH + ShortcutPad),
+            ViewKind.Notification => new SizeF(ew, (string.IsNullOrWhiteSpace(_notice?.Body) || !_settings.Notifications.ShowBody ? 70f : 86f) + (_notice?.Actions.Count > 0 ? NoticeActionH - 4f : 0f)),
             _ => new SizeF(a.IdleWidth, ih),
         };
     }
@@ -474,6 +568,7 @@ internal sealed partial class IslandScene : IDisposable
     private float CompactMediaWidth()
     {
         if (!_settings.Media.ShowTitleInCompact) return MathF.Max(_settings.Appearance.IdleWidth + 90f, 210f);
+        if (LyricInPill(CurrentMedia)) return 330f;
         var title = CurrentMedia.Title;
         var tw = _kit.TextWidth(title, 12.5f * S, Vortice.DirectWrite.FontWeight.SemiBold) / S;
         return Math.Clamp(tw + 110f, 220f, 330f);
@@ -481,11 +576,11 @@ internal sealed partial class IslandScene : IDisposable
 
     private float TargetRadius(ViewKind kind, SizeF size) => kind switch
     {
-        ViewKind.MediaExpanded or ViewKind.MediaDevices or ViewKind.ActivityExpanded or ViewKind.Shelf or ViewKind.Quick or ViewKind.Timer or ViewKind.Stats or ViewKind.Clipboard or ViewKind.Calendar => 34f,
+        ViewKind.MediaExpanded or ViewKind.MediaDevices or ViewKind.ActivityExpanded or ViewKind.Shelf or ViewKind.Quick or ViewKind.Timer or ViewKind.Stats or ViewKind.Clipboard or ViewKind.Calendar or ViewKind.Notices or ViewKind.Mixer => 34f,
         ViewKind.Glance => 32f,
         ViewKind.Notification => 30f,
         ViewKind.MediaPeek => 26f,
-        _ => size.Height / 2f,
+        _ => MathF.Min(size.Width, size.Height) / 2f,
     };
 
     public bool Update(float dt, DateTime now)
@@ -494,6 +589,7 @@ internal sealed partial class IslandScene : IDisposable
         TickPreviewActivity(now);
         SyncPanelTimers(now);
         TickQuick(dt);
+        TickExtras(now);
         _activities.RemoveAll(a => a.DismissAt is { } d && now >= d);
         if (_previewMedia is not null && now >= _previewUntil) _previewMedia = null;
 
@@ -503,20 +599,20 @@ internal sealed partial class IslandScene : IDisposable
         if (target != _view) SwitchView(target, now);
 
         var size = TargetSize(_view == ViewKind.None ? ViewKind.None : _view);
-        _w.SetTarget(size.Width * S, Motion.Morph);
-        _h.SetTarget(size.Height * S, Motion.Morph);
-        _r.SetTarget(TargetRadius(_view, size) * S, Motion.Morph);
-        _opacity.SetTarget(_view == ViewKind.None ? 0f : 1f, Motion.Smooth);
+        _w.SetTarget(size.Width * S, _motion.Morph);
+        _h.SetTarget(size.Height * S, _motion.Morph);
+        _r.SetTarget(TargetRadius(_view, size) * S, _motion.Morph);
+        _opacity.SetTarget(_view == ViewKind.None ? 0f : 1f, _motion.Smooth);
 
         _bubbleIsActivity = BubbleActivity is not null;
         var showBubble = _bubbleIsActivity || ShelfSatelliteVisible();
-        _bubble.SetTarget(showBubble ? 1f : 0f, Motion.Morph);
+        _bubble.SetTarget(showBubble ? 1f : 0f, _motion.Morph);
 
         _breathe.SetTarget(_hovered && _view == ViewKind.Idle ? 1f : 0f);
-        _railA.SetTarget(HasRail(_view) ? 1f : 0f);
-        if (RailSlot(_view) is >= 0 and var railSlot) _railPos.SetTarget(railSlot);
+        _railA.SetTarget(HasRail(_view) ? 1f : 0f, _motion.Smooth);
+        if (RailSlot(_view) is >= 0 and var railSlot) _railPos.SetTarget(railSlot, _motion.Morph);
         _progressHover.SetTarget(_hoverRegion?.Tag is "seek" || _dragRegion?.Tag is "seek" ? 1f : 0f);
-        _volumeHover.SetTarget(_hoverRegion is not null && _hoverRegion == _volumeHit || _dragRegion == _volumeHit ? 1f : 0f);
+        _volumeHover.SetTarget(_volumeHit is not null && (_hoverRegion?.Bounds == _volumeHit.Bounds || _dragRegion?.Bounds == _volumeHit.Bounds) ? 1f : 0f);
 
         if ((_view == ViewKind.ActivityExpanded ? ExpandedActivity : PrimaryActivity) is { Progress: { } p }) _activityProgress.SetTarget(p);
         if (BubbleActivity is { Progress: { } bp }) _bubbleProgress.SetTarget(bp);
@@ -610,6 +706,9 @@ internal sealed partial class IslandScene : IDisposable
         }
         if (_timer.NextTick(now) is { } timerDue) Consider(timerDue);
         if (_undoItems.Count > 0) Consider(_undoUntil);
+        if (_shelfNoteUntil > now) Consider(_shelfNoteUntil);
+        if (_view == ViewKind.Mixer) Consider(_nextMixer);
+        if (NextLyric(now) is { } lyric) Consider(lyric);
         if (_holdClearStart is { } holdStart) Consider(holdStart.AddMilliseconds(HoldClearMs));
         if (_expanded && _holdUntil > now) Consider(_holdUntil);
         if (_hovered && !_expanded) Consider(_hoverStart.AddMilliseconds(90));
@@ -620,15 +719,17 @@ internal sealed partial class IslandScene : IDisposable
 
     private void SwitchView(ViewKind target, DateTime now)
     {
+        var size = TargetSize(target);
+        _motion = target == ViewKind.None || size.Width * size.Height * S * S < _w.Value * _h.Value * 0.98f ? Motion.Close : Motion.Open;
         var from = PanelOrder(_view);
         var to = PanelOrder(target);
         if (from >= 0 && to >= 0 && from != to)
         {
             var dir = to > from ? 1f : -1f;
-            _slots[_view].Offset.SetTarget(-dir * 46f * S, Motion.ContentOut);
+            _slots[_view].Offset.SetTarget(-dir * 46f * S, _motion.ContentOut);
             var incoming = _slots[target];
             incoming.Offset.Snap(dir * 46f * S);
-            incoming.Offset.SetTarget(0f, Motion.Content);
+            incoming.Offset.SetTarget(0f, _motion.Content);
         }
         else if (target != ViewKind.None)
         {
@@ -636,8 +737,8 @@ internal sealed partial class IslandScene : IDisposable
         }
         if (_view != ViewKind.None && _slots.TryGetValue(_view, out var old))
         {
-            old.Alpha.SetTarget(0f, Motion.ContentOut);
-            old.Scale.SetTarget(Motion.Reduced ? 1f : 0.96f, Motion.ContentOut);
+            old.Alpha.SetTarget(0f, _motion.ContentOut);
+            old.Scale.SetTarget(Motion.Reduced ? 1f : 0.96f, _motion.ContentOut);
             old.ShowAt = now;
         }
         if (target != ViewKind.None)
@@ -647,18 +748,18 @@ internal sealed partial class IslandScene : IDisposable
             {
                 slot.Scale.Snap(Motion.Reduced ? 1f : 0.9f);
             }
-            slot.Alpha.SetTarget(1f, Motion.Content);
-            slot.Scale.SetTarget(1f, Motion.Content);
-            slot.ShowAt = now.AddMilliseconds(_view == ViewKind.None ? 40 : 70);
+            slot.Alpha.SetTarget(1f, _motion.Content);
+            slot.Scale.SetTarget(1f, _motion.Content);
+            slot.ShowAt = now.AddMilliseconds((_view == ViewKind.None ? 40 : 70) / _motion.Speed);
         }
         if (target == ViewKind.Quick) _qAnim.Clear();
         if (target is not ViewKind.MediaExpanded and not ViewKind.MediaDevices) _devicesOpen = false;
         if (_view == ViewKind.None && target != ViewKind.None && _opacity.Value < 0.05f)
         {
-            var size = TargetSize(ViewKind.None);
+            size = TargetSize(ViewKind.None);
             _w.Snap(size.Width * S);
             _h.Snap(size.Height * S);
-            _r.Snap(size.Height * S / 2f);
+            _r.Snap(MathF.Min(size.Width, size.Height) * S / 2f);
         }
         _view = target;
     }
@@ -672,8 +773,10 @@ internal sealed partial class IslandScene : IDisposable
             var hide = 0.75f + 0.25f * Math.Clamp(_opacity.Value, 0, 1);
             var w = MathF.Max(1, _w.Value * press * breathe * hide);
             var h = MathF.Max(1, _h.Value * press * breathe * hide);
-            var top = Top + (_h.Value - h) * 0.15f - (1f - Math.Clamp(_opacity.Value, 0, 1)) * 6f * S;
-            return new RectangleF(CenterX - w / 2f, top, w, h);
+            var vanish = (1f - Math.Clamp(_opacity.Value, 0, 1)) * 6f * S;
+            if (Side) return new RectangleF(LeftFor(w) + Anchor * vanish, TopFor(h), w, h);
+            var top = Bottom ? TopFor(h) - (_h.Value - h) * 0.15f + vanish : TopFor(h) + (_h.Value - h) * 0.15f - vanish;
+            return new RectangleF(LeftFor(w), top, w, h);
         }
     }
 
@@ -686,8 +789,16 @@ internal sealed partial class IslandScene : IDisposable
             var t = Math.Clamp(_bubble.Value, 0f, 1.2f);
             var gap = 8f * S;
             var size = d * Math.Clamp(t, 0f, 1f);
-            var cx = main.Right - d / 2f + (gap + d) * t;
-            return new RectangleF(cx - size / 2f, main.Top + (d - size) / 2f, size, size);
+            if (Side)
+            {
+                var half = MathF.Min(main.Width, SideWidth * S) / 2f;
+                var sx = Anchor < 0 ? main.Left + half : main.Right - half;
+                var cy = main.Bottom - d / 2f + (gap + d) * t;
+                return new RectangleF(sx - size / 2f, cy - size / 2f, size, size);
+            }
+            var cx = Anchor > 0 ? main.Left + d / 2f - (gap + d) * t : main.Right - d / 2f + (gap + d) * t;
+            var row = Bottom ? main.Bottom - d : main.Top;
+            return new RectangleF(cx - size / 2f, row + (d - size) / 2f, size, size);
         }
     }
 
@@ -695,7 +806,7 @@ internal sealed partial class IslandScene : IDisposable
     {
         get
         {
-            var r = ShapeRect;
+            var r = _kit.Map(ShapeRect);
             if (_bubble.Value > 0.01f) r = RectangleF.Union(r, _kit.Map(BubbleRect));
             r.Inflate(32f * S, 32f * S);
             return r;
@@ -709,22 +820,35 @@ internal sealed partial class IslandScene : IDisposable
         var r = ShapeRect;
         r.Inflate((2f + margin) * S, (2f + margin) * S);
         if (r.Contains(x, y)) return true;
-        if (_bubble.Value > 0.5f && BubbleRect.Contains(x, y)) return true;
-        return false;
+        if (_bubble.Value <= 0.5f) return false;
+        var bubble = BubbleRect;
+        if (bubble.Contains(x, y)) return true;
+        var main = ShapeRect;
+        var lane = Side ? new RectangleF(bubble.X, main.Y, bubble.Width, main.Height) : new RectangleF(main.X, bubble.Y, main.Width, bubble.Height);
+        return _hovered && RectangleF.Union(bubble, lane).Contains(x, y);
     }
 
     public bool HoverZone(float x, float y)
     {
         var a = _settings.Appearance;
+        x = _kit.MapX(x);
+        if (Side)
+        {
+            var reach = SideGap + SideWidth * S * 0.6f;
+            var h = a.IdleWidth * S;
+            return new RectangleF(Anchor < 0 ? 0f : CanvasWidth - reach, TopFor(h), reach, h).Contains(x, y);
+        }
         var w = a.IdleWidth * S;
-        var zone = new RectangleF(CenterX - w / 2f, 0, w, Top + a.IdleHeight * S * 0.6f);
-        return zone.Contains(x, y);
+        var depth = EdgeGap + a.IdleHeight * S * 0.6f;
+        return new RectangleF(LeftFor(w), Bottom ? CanvasHeight - BottomPad - depth : 0f, w, depth).Contains(x, y);
     }
 
     public void Dispose()
     {
         _art?.Dispose();
         _noticeIcon?.Dispose();
+        ClearNoticeIcons();
+        ClearClipBitmaps();
         foreach (var b in _thumbBitmaps.Values) b.Dispose();
         _thumbBitmaps.Clear();
     }

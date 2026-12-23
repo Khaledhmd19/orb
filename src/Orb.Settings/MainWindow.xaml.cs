@@ -108,6 +108,7 @@ public partial class MainWindow : Window
         [
             AppearancePage.Create(builder, () => Dispatcher.BeginInvoke(Rebuild)),
             ThemesPage.Create(builder, () => Dispatcher.BeginInvoke(Rebuild)),
+            PositionPage.Create(builder),
             BehaviorPage.Create(builder),
             MediaPage.Create(builder),
             OsdPage.Create(builder),
@@ -116,7 +117,7 @@ public partial class MainWindow : Window
             QuickActionsPage.Create(builder),
             ShortcutsPage.Create(builder),
             ToolsPage.Create(builder),
-            EffectsPage.Create(builder),
+            EffectsPage.Create(builder, () => Dispatcher.BeginInvoke(Rebuild)),
             SharePage.Create(builder),
             AdvancedPage.Create(builder, _settings.Reset),
             UpdatesPage.Create(builder, _updater, out _refreshUpdates),

@@ -106,7 +106,7 @@ internal sealed class EffectShader : IDisposable
         _softTexture = null;
     }
 
-    public void Draw(ID3D11RenderTargetView target, int width, int height, string pass, in EffectUniforms uniforms, ID3D11ShaderResourceView? source)
+    public void Draw(ID3D11RenderTargetView target, int width, int height, string pass, in EffectUniforms uniforms)
     {
         if (SoftPasses.Contains(pass))
         {
@@ -121,7 +121,7 @@ internal sealed class EffectShader : IDisposable
         }
         else
         {
-            Fill(target, width, height, pass, uniforms, source);
+            Fill(target, width, height, pass, uniforms, null);
         }
         if (pass == "PSStardust") DrawSparks();
         _gpu.Context.OMSetBlendState(null);

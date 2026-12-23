@@ -21,13 +21,20 @@ internal static class EffectsPage
         (EffectStyle.Stardust, "Stardust", "Glowing sparks burst out of the island."),
     ];
 
-    public static SettingsPage Create(PageBuilder b) => b.Build("effects", "Screen Effects", "", "#BF5AF2", p =>
+    public static SettingsPage Create(PageBuilder b, Action rebuild) => b.Build("effects", "Screen Effects", "", "#BF5AF2", p =>
     {
         var fx = p.S.Effects;
 
         p.Group(null, "Light and motion that start at the island. Effects never block clicks and don't appear in screenshots.");
         p.Toggle("Screen effects", null, () => fx.Enabled, v => fx.Enabled = v);
         p.Toggle("Stay quiet in fullscreen apps", null, () => fx.QuietInFullscreen, v => fx.QuietInFullscreen = v);
+        var changed = p.Changer();
+        p.Actions("Some events use a different effect", "They were set one by one under Events below, so you see more than one effect.", Ui.Button("Use one for all", () =>
+        {
+            fx.UseEverywhere(fx.Style);
+            changed();
+            rebuild();
+        })).When(() => fx.Enabled && fx.HasOverrides);
 
         p.Element(new EffectGallery(fx, p.Changer(), style => _ = p.Client.PreviewAsync(style == EffectStyle.Auto ? "effect" : $"effect:{style.ToString().ToLowerInvariant()}")).Root, () => fx.Enabled);
 
@@ -38,7 +45,7 @@ internal static class EffectsPage
         p.Slider("Size", "How far the light reaches.", () => fx.Size, v => fx.Size = (float)v, 0.5, 2, 0.05, v => PageBuilder.Format(v * 100, "%"));
         p.Slider("Brightness", null, () => fx.Intensity, v => fx.Intensity = (float)v, 0.1, 1, 0.05, v => PageBuilder.Format(v * 100, "%"));
         p.Slider("Length", "Lower is shorter and snappier.", () => fx.Length, v => fx.Length = (float)v, 0.5, 2, 0.05, v => PageBuilder.Format(v * 100, "%"));
-        p.Slider("Liquid depth", "How strongly the Liquid effect bends the screen.", () => fx.RippleDepth, v => fx.RippleDepth = (float)v, 0.1, 1, 0.05, v => PageBuilder.Format(v * 100, "%"));
+        p.Slider("Liquid depth", "How strong the glass wave looks.", () => fx.RippleDepth, v => fx.RippleDepth = (float)v, 0.1, 1, 0.05, v => PageBuilder.Format(v * 100, "%"));
         p.Preview("Try it", null, ("Play effect", "effect"));
 
         p.Group("Events", "Default follows the effect picked above.", () => fx.Enabled);

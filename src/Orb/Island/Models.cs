@@ -23,6 +23,8 @@ internal enum ViewKind
     Clipboard,
     Calendar,
     Rail,
+    Notices,
+    Mixer,
 }
 
 internal enum Panel
@@ -34,6 +36,8 @@ internal enum Panel
     Stats,
     Clipboard,
     Calendar,
+    Notices,
+    Mixer,
 }
 
 internal enum OsdKind
@@ -89,6 +93,11 @@ internal sealed class Notice
     public OrbColor? Color { get; set; }
     public int DurationMs { get; set; } = 4500;
     public bool IsPreview { get; set; }
+    public EffectStyle? Style { get; set; }
+    public bool NoEffect { get; set; }
+    public Services.NoticeEntry? Entry { get; set; }
+    public Action? Click { get; set; }
+    public List<(string Label, Action Run)> Actions { get; init; } = [];
     public DateTime Shown { get; set; }
     public DateTime Until { get; set; }
 }

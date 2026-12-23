@@ -126,6 +126,7 @@ public static unsafe partial class User32
     public const uint MOD_SHIFT = 4;
     public const uint MOD_WIN = 8;
     public const uint MOD_NOREPEAT = 0x4000;
+    public const uint CF_DIB = 8;
     public const uint CF_UNICODETEXT = 13;
     public const uint CF_HDROP = 15;
     public const ushort VK_CONTROL = 0x11;
@@ -278,7 +279,9 @@ public static unsafe partial class Kernel32X
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool QueryFullProcessImageName(nint process, uint flags, char* buffer, ref uint size);
 
-    public static string? ProcessName(uint pid)
+    public static string? ProcessName(uint pid) => ProcessPath(pid) is { } path ? Path.GetFileNameWithoutExtension(path) : null;
+
+    public static string? ProcessPath(uint pid)
     {
         var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (handle == 0) return null;
@@ -287,7 +290,7 @@ public static unsafe partial class Kernel32X
             var buffer = stackalloc char[520];
             var size = 520u;
             return QueryFullProcessImageName(handle, 0, buffer, ref size)
-                ? Path.GetFileNameWithoutExtension(new string(buffer, 0, (int)size))
+                ? new string(buffer, 0, (int)size)
                 : null;
         }
         finally
@@ -334,18 +337,10 @@ public static unsafe partial class Shell32X
     [LibraryImport("shell32.dll", EntryPoint = "SHParseDisplayName", StringMarshalling = StringMarshalling.Utf16)]
     public static partial int SHParseDisplayName(string name, nint bindContext, out nint pidl, uint attrs, out uint outAttrs);
 
-    [LibraryImport("shell32.dll")]
-    public static partial int SHCreateDataObject(nint parent, uint count, nint* pidls, nint inner, in Guid iid, out nint dataObject);
+    public static readonly Guid BHID_DataObject = new("B8C0BD9F-ED24-455C-83E6-D5390C4FE8C4");
 
     [LibraryImport("shell32.dll")]
-    public static partial nint ILFindLastID(nint pidl);
-
-    [LibraryImport("shell32.dll")]
-    public static partial nint ILClone(nint pidl);
-
-    [LibraryImport("shell32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool ILRemoveLastID(nint pidl);
+    public static partial int SHCreateShellItemArrayFromIDLists(uint count, nint* pidls, out nint array);
 
     [LibraryImport("shell32.dll", EntryPoint = "DragQueryFileW", StringMarshalling = StringMarshalling.Utf16)]
     public static partial uint DragQueryFile(nint drop, uint index, char* buffer, uint size);
